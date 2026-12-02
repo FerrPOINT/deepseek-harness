@@ -104,6 +104,7 @@ function runView(run) {
     ...(approvals.length === 0 ? {} : { approval: approvals[0], approvals }),
     ...(questions.length === 0 ? {} : { questions }),
     output: run.output,
+    ...(run.error === undefined ? {} : { error: run.error }),
     completed: run.status === 'completed',
     partial: run.status !== 'completed' && run.output !== '',
     interrupted: run.status === 'interrupted',

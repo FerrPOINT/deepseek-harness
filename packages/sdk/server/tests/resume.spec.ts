@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createUserMessage, type ReasoningEffortId, type LlmModelReasoningInfo } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmError, type ReasoningEffortId, type LlmModelReasoningInfo } from '@deepseek-ai/dsh-llm'
 import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import ShellExecutor from '@deepseek-ai/dsh-shell'
@@ -338,7 +338,12 @@ describe('SDK persisted session resume', () => {
   it('serves the common Fleet HTTP acceptance, status, SSE replay and exact controls', async () => {
     const root = await storageRoot()
     const first = await runtime(root)
-    const adapter = new MockAdapter([textResponse('http result'), 'hang'])
+    const rawProviderMessage = 'provider response with fixture credential'
+    const adapter = new MockAdapter([
+      textResponse('http result'),
+      'hang',
+      () => { throw new LlmError(rawProviderMessage, 'AUTH') },
+    ])
     first.ctx.llm.registerAdapter(['http-fixture'], adapter)
     await first.server.initialize({ cwd: root, provider: 'http-fixture', model: 'http-fixture' })
     const revision = 'b'.repeat(64)
@@ -392,6 +397,14 @@ describe('SDK persisted session resume', () => {
     expect(stopped.status).toBe(200)
     expect(await stopped.json()).toMatchObject({ run_id: second.run_id, status: 'cancelled' })
 
+    const failed = await (await post('/v1/runs', 'key-three')).json()
+    const failedRun = '/v1/runs/' + failed.run_id
+    const failure = { code: 'AUTH', message: 'Model request failed (AUTH)' }
+    const failureEvents = await (await fetch(base + failedRun + '/events', { headers: auth })).text()
+    expect(failureEvents).toContain('event: run.failed')
+    expect(failureEvents).toContain(JSON.stringify(failure))
+    expect(failureEvents).not.toContain(rawProviderMessage)
+
     await first.server.shutdown()
     await first.ctx.fiber.dispose()
     const restarted = await runtime(root)
@@ -403,6 +416,9 @@ describe('SDK persisted session resume', () => {
       .toMatchObject({ run_id: receipts[0].run_id, status: 'completed', replayed: true })
     expect(await (await fetch(base + run, { headers: auth })).json())
       .toMatchObject({ status: 'completed', output: 'http result', completed: true })
+    const failureReadback = await (await fetch(base + failedRun, { headers: auth })).json()
+    expect(failureReadback).toMatchObject({ status: 'failed', error: failure })
+    expect(JSON.stringify(failureReadback)).not.toContain(rawProviderMessage)
     expect(afterRestart.requests).toHaveLength(0)
   })
 

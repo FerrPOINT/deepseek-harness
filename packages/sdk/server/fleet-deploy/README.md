@@ -61,3 +61,7 @@ Fleet uses the origin (for example `http://dsh-alpha:18433`) and verifies the
 deployment UUID and configuration revision before activation. To apply changes,
 record the new configuration revision, restart the addressed deployment and
 activate the revised configuration in Fleet.
+
+Failed runs include a safe diagnostic in `error.message` in the status response
+and terminal event. For model failures with a known code, `error.code` identifies
+the cause. Raw provider messages stay in the native session log.

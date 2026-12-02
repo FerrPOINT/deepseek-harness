@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { LLM_FAILURE_CODES, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import { fleetInteractionRecord, type FleetInteraction, type FleetInteractionRecord } from './fleet-interactions.ts'
 
@@ -104,6 +104,10 @@ export function fleetRunAdmissionReceipt(runId: SessionId, events: readonly Sess
 
 type TerminalStatus = 'completed' | 'cancelled' | 'failed' | 'interrupted'
 type FleetRunStatus = 'queued' | 'running' | TerminalStatus
+interface FleetRunError {
+  message: string
+  code?: string
+}
 type FleetRunEvent =
   | { seq: number; type: 'accepted'; messageId: string }
   | { seq: number; type: 'started' }
@@ -120,6 +124,14 @@ function terminalStatus(reason: string): TerminalStatus {
   }
 }
 
+function fleetRunError(code: string | undefined): FleetRunError {
+  if (code !== undefined && code !== 'UNKNOWN'
+    && (Object.hasOwn(LLM_FAILURE_CODES, code) || /^HTTP_[1-5]\d{2}$/.test(code))) {
+    return { code, message: `Model request failed (${code})` }
+  }
+  return { message: 'DSH run failed' }
+}
+
 export function fleetRunTerminal(status: FleetRunStatus): boolean {
   return status !== 'queued' && status !== 'running'
 }
@@ -131,6 +143,7 @@ export function fleetRunSnapshot(sessionId: SessionId, log: readonly SessionEven
   const { prompt, identity, seq } = admission
   const events: FleetRunEvent[] = [{ seq, type: 'accepted', messageId: prompt.id }]
   let status: FleetRunStatus = 'queued'
+  let error: FleetRunError | undefined
   let openTurn: number | undefined
   let owningTurn: number | undefined
   let output = ''
@@ -159,9 +172,12 @@ export function fleetRunSnapshot(sessionId: SessionId, log: readonly SessionEven
     } else if (event.type === 'turn/end') {
       openTurn = undefined
       if (event.data.turn === owningTurn) {
-        const reason = event.data.reason.kind
-        status = terminalStatus(reason)
-        events.push({ seq: event.seq, type: 'ended', status, reason })
+        const reason = event.data.reason
+        status = terminalStatus(reason.kind)
+        if (status === 'failed') {
+          error = fleetRunError(reason.kind === 'error' ? reason.error.code : undefined)
+        }
+        events.push({ seq: event.seq, type: 'ended', status, reason: reason.kind })
         break
       }
     } else if (owningTurn !== undefined) {
@@ -181,6 +197,7 @@ export function fleetRunSnapshot(sessionId: SessionId, log: readonly SessionEven
     sessionId: identity.sessionId,
     revision: identity.revision,
     status,
+    ...(error === undefined ? {} : { error }),
     output,
     pending: fleetRunTerminal(status) ? [] : [...pending.values()],
     cursor: events.at(-1)?.seq ?? seq,
