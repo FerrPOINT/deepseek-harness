@@ -7,6 +7,7 @@ interface FleetDeployment {
   provider: string
   model: string
   workflowProof?: string
+  workflowTools?: boolean
 }
 
 interface FleetRunPeer {

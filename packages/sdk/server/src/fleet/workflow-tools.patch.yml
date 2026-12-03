@@ -1,0 +1,3 @@
+- insert:
+    - id: fleet-workflow-tools
+      name: ./workflow-tools.mjs

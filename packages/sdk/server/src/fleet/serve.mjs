@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { fleetHttpServer } from './http.mjs'
 import { workflowEnvironmentProof } from './workflow-env.mjs'
@@ -20,10 +21,16 @@ async function main(configPath) {
   let shuttingDown = false
   const env = { ...process.env }
   const workflowProof = workflowEnvironmentProof(config.workflowEnvKeys, env, token, config.revision)
-  const server = fleetHttpServer({ ...config, token, workflowProof }, {
+  const workflowTools = workflowProof !== undefined
+    && env.FLEET_AGENT_ID === config.deploymentId && env.FLEET_CLI_PROTOCOL === 'configured-cli-v1'
+    && config.workflowEnvKeys.includes('TASKTRACKER_TOKEN') && config.workflowEnvKeys.includes('PROJECT_WORKFLOW_API_TOKEN')
+  const workerPatches = workflowTools
+    ? [...patches, fileURLToPath(new URL('./workflow-tools.patch.yml', import.meta.url))]
+    : patches
+  const server = fleetHttpServer({ ...config, token, workflowProof, workflowTools }, {
     request: (...args) => peer.request(...args),
   }, () => ready)
-  const worker = spawn('dsh', ['--profile', 'sdk', ...patches.flatMap(path => ['--patch', path])], {
+  const worker = spawn('dsh', ['--profile', 'sdk', ...workerPatches.flatMap(path => ['--patch', path])], {
     cwd,
     env,
     stdio: ['pipe', 'pipe', 'inherit'],

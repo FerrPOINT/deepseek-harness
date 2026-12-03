@@ -2,11 +2,13 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { setTimeout } from 'node:timers/promises'
+import { fleetTaskScope } from './task-scope.mjs'
 
 const id = /^[a-zA-Z0-9_:.@/-]{1,255}$/
 const digest = /^[a-f0-9]{64}$/
 const runPath = /^\/v1\/runs\/(fleet-run-[a-f0-9]{64})(?:\/(events|stop|steer|approval|question))?$/
 const revisionHeader = 'x-dsh-deployment-revision'
+const runFields = new Set(['session_id', 'input', 'model', 'provider', 'workflow_task', 'tracker_task'])
 const active = new Set(['queued', 'running'])
 const statuses = new Set([...active, 'completed', 'failed', 'cancelled', 'interrupted'])
 const endpoints = {
@@ -56,7 +58,7 @@ async function readRequest(request) {
   return { value, requestHash: createHash('sha256').update(body).digest('hex') }
 }
 
-function capability({ deploymentId, revision, workflowProof }) {
+function capability({ deploymentId, revision, workflowProof, workflowTools }) {
   return {
     object: 'dsh.api_server.capabilities',
     platform: 'dsh',
@@ -78,6 +80,7 @@ function capability({ deploymentId, revision, workflowProof }) {
       approval_events: true,
       run_question_response: true,
       question_events: true,
+      ...(workflowTools === true ? { workflow_task_binding: true } : {}),
     },
     endpoints,
   }
@@ -203,7 +206,16 @@ export function fleetHttpServer(config, peer, isReady) {
     const { session_id: sessionId, input } = value
     check(typeof sessionId === 'string' && id.test(sessionId) && typeof input === 'string'
       && input.trim() !== '' && Buffer.byteLength(input) <= 1024 * 1024, 400, 'Invalid Fleet input or session')
-    const params = { key, input, sessionId, deploymentId, revision: requestedRevision, requestHash }
+    let taskScope
+    try {
+      taskScope = fleetTaskScope(value.workflow_task, value.tracker_task, deploymentId)
+    } catch {
+      throw new HttpError(422, 'Invalid Fleet task scope')
+    }
+    const params = {
+      key, input, sessionId, deploymentId, revision: requestedRevision, requestHash,
+      ...(taskScope === undefined ? {} : { workflow_task: taskScope.workflow, tracker_task: taskScope.tracker }),
+    }
 
     // Resolve an already accepted request before checking new-submission configuration.
     const existing = await rpc('lookup', params, signal)
@@ -212,8 +224,8 @@ export function fleetHttpServer(config, peer, isReady) {
     const alreadyAccepted = existing.kind === 'accepted'
     if (!alreadyAccepted) {
       check(requestedRevision === revision, 409, 'DSH configuration changed')
-      const allowed = new Set(['session_id', 'input', 'model', 'provider'])
-      check(Object.keys(value).every(field => allowed.has(field))
+      check(Object.keys(value).every(field => runFields.has(field))
+        && (taskScope === undefined || config.workflowTools === true)
         && (value.model === undefined || value.model === model)
         && (value.provider === undefined || value.provider === provider), 422,
       'Run configuration differs from the configured DSH deployment')

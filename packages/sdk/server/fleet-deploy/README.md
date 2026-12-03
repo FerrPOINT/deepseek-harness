@@ -63,4 +63,10 @@ DSH starts the worker with those installed values and publishes their
 The proof uses the deployment revision and the same bearer token as the worker's
 Fleet endpoint.
 
+Fleet submits the Tracker assignment and Workflow key on the authenticated run
+request. They stay with the native session across acceptance lookup and
+restart. In an assigned run, the `task_tracker` and `project_workflow` tools
+invoke the installed CLI with that run's task and its configured service
+identity. Shell tools retain the normal credential filtering.
+
 Failed runs include a safe diagnostic in `error.message` in the status response and terminal event. For model failures with a known code, `error.code` identifies the cause. Raw provider messages stay in the native session log.

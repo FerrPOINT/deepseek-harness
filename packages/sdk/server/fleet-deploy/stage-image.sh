@@ -16,6 +16,7 @@ context="$(realpath -- "$1")"
 recipe="$root/packages/sdk/server/fleet-deploy"
 cp -- "$recipe/Dockerfile" "$recipe/package.json" "$recipe/package-lock.json" "$context/"
 cp -R -- "$root/packages/sdk/server/src/fleet" "$context/fleet"
+cp -- "$root/packages/sdk/server/lib/types/fleet/"{task-scope,workflow-tools}.mjs "$context/fleet/"
 for package in agent-loop sdk-server; do
   if [ "$package" = agent-loop ]; then
     source="$root/packages/core/agent-loop"
