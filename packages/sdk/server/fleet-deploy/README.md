@@ -6,12 +6,19 @@ Build the DSH image here. In a managed PDLC Kubernetes installation, Fleet owns 
 
 From the DSH checkout with its locked release build dependencies installed,
 stage a new build context using the Node runtime pinned in the Dockerfile.
-Pass the recorded source revision as the image build argument.
+Pass the recorded source revision as the image build argument. Supply the
+export of the `fleet-cli-validated` target from the accepted Linux AMD64 Base
+build as `fleet-cli-source`. The target supplies Tracker, Forge, Wiki and the
+Workflow virtual environment. The DSH image installs their Debian runtime
+dependencies and checks the commands with networking disabled. Record the
+source revision and digest of the CLI artifact in the DSH build receipt.
+[Base Fleet CLI build](https://github.com/FerrPOINT/services-base/blob/main/deploy/FLEET_HERMES.md)
 
 ~~~bash
 packages/sdk/server/fleet-deploy/stage-image.sh /absolute/path/fleet-dsh-context
 context=/absolute/path/fleet-dsh-context
-docker build --build-arg SOURCE_REVISION="$(cat "$context/source-revision")" \
+docker buildx build --build-context fleet-cli-source=/absolute/path/fleet-cli-validated \
+  --build-arg SOURCE_REVISION="$(cat "$context/source-revision")" \
   --tag fleet-dsh:qualified "$context"
 ~~~
 
