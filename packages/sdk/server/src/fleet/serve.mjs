@@ -66,6 +66,7 @@ async function main(configPath) {
     if (result.serverInfo?.name !== 'deepseek-harness-sdk-runtime') throw new Error('Wrong SDK worker')
     const transport = await peer.request('fleet/run/ready', {}, AbortSignal.timeout(3000))
     if (transport.kind !== 'ready') throw new Error('Worker has no durable Fleet run store')
+    if (workflowTools && transport.workflowTools !== true) throw new Error('Worker did not register the Fleet Workflow tools')
     ready = true
     server.listen(port, '0.0.0.0')
     await once(server, 'listening')

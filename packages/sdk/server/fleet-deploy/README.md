@@ -66,7 +66,8 @@ For a Workflow role, Fleet puts the selected variable names in `workflowEnvKeys`
 DSH starts the worker with those installed values and publishes their
 `workflow_environment_sha256` proof in the authenticated capabilities response.
 The proof uses the deployment revision and the same bearer token as the worker's
-Fleet endpoint.
+Fleet endpoint. The SDK worker confirms that it registered both role tools
+before the deployment advertises Workflow task support.
 
 Fleet submits the Tracker assignment and Workflow key on the authenticated run
 request. They stay with the native session across acceptance lookup and

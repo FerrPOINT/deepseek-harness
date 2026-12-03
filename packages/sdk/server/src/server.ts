@@ -633,9 +633,14 @@ export class HarnessSdkJsonRpcServer {
    */
   async handleRequest(method: string, params: Record<string, unknown> | undefined): Promise<unknown> {
     switch (method) {
-      case 'fleet/run/ready':
+      case 'fleet/run/ready': {
         this.fleetPersistence()
-        return { kind: 'ready' }
+        const tools = this.ctx.get('tools')
+        return {
+          kind: 'ready',
+          workflowTools: tools?.get('task_tracker') !== undefined && tools.get('project_workflow') !== undefined,
+        }
+      }
       case 'fleet/run/submit':
         return this.submitFleetRun(fleetRunParams(params))
       case 'fleet/run/lookup':
