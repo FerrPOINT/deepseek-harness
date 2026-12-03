@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
@@ -29,9 +30,11 @@ describe('Fleet Workflow environment proof', () => {
   })
 
   it('exposes only the proof through the authenticated capabilities endpoint', async () => {
+    const workflowProof = workflowEnvironmentProof(keys, environment, token, revision)
+    assert.ok(workflowProof)
     const server = fleetHttpServer({
       token, revision, deploymentId: environment.FLEET_AGENT_ID, provider: 'fixture', model: 'market',
-      workflowProof: workflowEnvironmentProof(keys, environment, token, revision),
+      workflowProof,
     }, { request: async () => { throw new Error('Unexpected SDK request') } }, () => true)
     server.listen(0, '127.0.0.1')
     try {
