@@ -12,7 +12,9 @@ LABEL org.opencontainers.image.revision="${SOURCE_REVISION}"
 
 # Bundles from the same source revision as the private Fleet transport.
 COPY agent-loop.mjs /app/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js
+COPY session.mjs /app/node_modules/@deepseek-ai/dsh-session/lib/index.js
 COPY sdk-server.mjs /app/node_modules/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js
+COPY session-verifier.cjs /app/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/worker.cjs
 COPY fleet/ /app/node_modules/@deepseek-ai/dsh-sdk-jsonrpc-server/src/fleet/
 
 # Use the CLI packages validated by the Base fleet-cli-validated stage.

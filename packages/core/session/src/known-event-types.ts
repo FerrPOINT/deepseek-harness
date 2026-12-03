@@ -39,6 +39,8 @@ export const KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'feedback/message-delete',
   'feedback/message-put',
   'feedback/record',
+  'fleet/interaction-closed',
+  'fleet/interaction-requested',
   'goal/change',
   'hook/invoked',
   'hook/result',

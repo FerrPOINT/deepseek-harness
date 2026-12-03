@@ -15,6 +15,11 @@ commands with networking disabled. Record the
 source revision and digest of the CLI artifact in the DSH build receipt.
 [Base Fleet CLI build](https://github.com/FerrPOINT/services-base/blob/main/deploy/FLEET_HERMES.md)
 
+The staged SDK, session bundle and JSONL verifier use the same event catalog
+from the build commit. Before a Fleet custody transfer from the original PDLC-31
+image, inspect its retained Session artifacts for the earlier experimental Fleet
+interaction records. Require a reviewed conversion if such records exist.
+
 ~~~bash
 packages/sdk/server/fleet-deploy/stage-image.sh /absolute/path/fleet-dsh-context
 context=/absolute/path/fleet-dsh-context

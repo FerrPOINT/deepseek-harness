@@ -583,6 +583,20 @@ describe('SDK persisted session resume', () => {
     expect(cancelled).toContain('event: run.cancelled')
     expect(outcomes).toEqual([reply, 'allowed-once'])
     expect(adapter.requests).toHaveLength(1)
+
+    await server.shutdown()
+    await ctx.fiber.dispose()
+    const restarted = await initialized(root)
+    const runId = alpha.split('/').at(-1)!
+    await expect(restarted.server.handleRequest('fleet/run/get', { runId })).resolves.toMatchObject({
+      status: 'completed',
+      pending: [],
+      events: expect.arrayContaining([
+        expect.objectContaining({ type: 'interaction-requested', interaction: { kind: 'approval', requestId: approval, prompt: 'Save the report?' } }),
+        expect.objectContaining({ type: 'interaction-closed', kind: 'approval', requestId: approval, answered: true }),
+      ]),
+    })
+    expect(restarted.adapter.requests).toHaveLength(0)
   })
 
   it('stops only the addressed live Fleet run and persists its cancellation', async () => {
