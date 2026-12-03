@@ -56,4 +56,10 @@ docker compose --project-name fleet-dsh-alpha --env-file /absolute/path/alpha.en
 
 The Compose health check authenticates to the private DSH endpoint with `fleet.token`.
 
+For a Workflow role, Fleet puts the selected variable names in `workflowEnvKeys`.
+DSH starts the worker with those installed values and publishes their
+`workflow_environment_sha256` proof in the authenticated capabilities response.
+The proof uses the deployment revision and the same bearer token as the worker's
+Fleet endpoint.
+
 Failed runs include a safe diagnostic in `error.message` in the status response and terminal event. For model failures with a known code, `error.code` identifies the cause. Raw provider messages stay in the native session log.

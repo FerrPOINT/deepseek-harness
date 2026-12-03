@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { fleetHttpServer } from './http.mjs'
+import { workflowEnvironmentProof } from './workflow-env.mjs'
 
 async function main(configPath) {
   const config = JSON.parse(await readFile(configPath, 'utf8'))
@@ -17,11 +18,14 @@ async function main(configPath) {
   const token = (await readFile(tokenFile, 'utf8')).trim()
   let ready = false
   let shuttingDown = false
-  const server = fleetHttpServer({ ...config, token }, {
+  const env = { ...process.env }
+  const workflowProof = workflowEnvironmentProof(config.workflowEnvKeys, env, token, config.revision)
+  const server = fleetHttpServer({ ...config, token, workflowProof }, {
     request: (...args) => peer.request(...args),
   }, () => ready)
   const worker = spawn('dsh', ['--profile', 'sdk', ...patches.flatMap(path => ['--patch', path])], {
     cwd,
+    env,
     stdio: ['pipe', 'pipe', 'inherit'],
   })
   const peer = new JsonRpcLineTransport(worker.stdout, worker.stdin)

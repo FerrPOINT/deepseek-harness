@@ -56,12 +56,13 @@ async function readRequest(request) {
   return { value, requestHash: createHash('sha256').update(body).digest('hex') }
 }
 
-function capability({ deploymentId, revision }) {
+function capability({ deploymentId, revision, workflowProof }) {
   return {
     object: 'dsh.api_server.capabilities',
     platform: 'dsh',
     deployment_id: deploymentId,
     deployment_revision: revision,
+    ...(workflowProof === undefined ? {} : { workflow_environment_sha256: workflowProof }),
     auth: { type: 'bearer', required: true },
     runtime: { mode: 'server_agent', tool_execution: 'server', split_runtime: false },
     features: {
