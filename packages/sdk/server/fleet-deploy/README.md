@@ -10,7 +10,8 @@ Pass the recorded source revision as the image build argument. Supply the
 export of the `fleet-cli-validated` target from the accepted Linux AMD64 Base
 build as `fleet-cli-source`. The target supplies Tracker, Forge, Wiki and the
 Workflow virtual environment. The DSH image installs their Debian runtime
-dependencies and checks the commands with networking disabled. Record the
+dependencies and `jq` for the Tracker skill's JSON commands. It checks all five
+commands with networking disabled. Record the
 source revision and digest of the CLI artifact in the DSH build receipt.
 [Base Fleet CLI build](https://github.com/FerrPOINT/services-base/blob/main/deploy/FLEET_HERMES.md)
 
