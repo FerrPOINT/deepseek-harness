@@ -12,11 +12,26 @@ LABEL org.opencontainers.image.revision="${SOURCE_REVISION}"
 
 # Bundles from the same source revision as the private Fleet transport.
 COPY agent-loop.mjs /app/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js
+COPY session.mjs /app/node_modules/@deepseek-ai/dsh-session/lib/index.js
 COPY sdk-server.mjs /app/node_modules/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js
+COPY session-verifier.cjs /app/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/worker.cjs
 COPY fleet/ /app/node_modules/@deepseek-ai/dsh-sdk-jsonrpc-server/src/fleet/
 
-ENV PATH="/app/node_modules/.bin:${PATH}" \
+# Use the CLI packages validated by the Base fleet-cli-validated stage.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates jq libssl3 python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=fleet-cli-source /usr/local/bin/task-tracker /usr/local/bin/cicd-cli /usr/local/bin/wiki /usr/local/bin/
+COPY --from=fleet-cli-source /opt/project-workflow /opt/project-workflow
+
+ENV PATH="/app/node_modules/.bin:/opt/project-workflow/bin:${PATH}" \
+    PYTHONDONTWRITEBYTECODE=1 \
     DSH_HOME=/data \
     HOME=/data
 USER node
+RUN --network=none task-tracker --help >/dev/null \
+    && cicd-cli --help >/dev/null \
+    && wiki --help >/dev/null \
+    && project-workflow --help >/dev/null \
+    && jq -ne '{role:"project_manager"} | .role == "project_manager"' >/dev/null \
+    && /opt/project-workflow/bin/python -B -c 'from project_workflow.interfaces.cli import configured; assert configured.PROTOCOL == "configured-cli-v1"'
 ENTRYPOINT ["node", "/app/node_modules/@deepseek-ai/dsh-sdk-jsonrpc-server/src/fleet/serve.mjs", "/etc/dsh/fleet.json"]

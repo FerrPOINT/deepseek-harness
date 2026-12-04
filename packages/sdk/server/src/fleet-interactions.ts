@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ApprovalRequestParams, SdkUserQuestionRequest } from '@deepseek-ai/dsh-sdk-protocol'
-import { appendPluginRecord, pluginRecordOf, type SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { parseHostAnswer } from './user-questions.ts'
 
 export type FleetInteraction =
@@ -14,9 +14,11 @@ type PublicQuestion = Pick<SdkUserQuestionRequest['questions'][number], 'id' | '
 type ClosedInteraction = { requestId: string; kind: FleetInteraction['kind']; answered: boolean }
 
 declare module '@deepseek-ai/dsh-session/types' {
-  interface PluginRecordMap {
-    'plugin:fleet/interaction-requested': FleetInteraction
-    'plugin:fleet/interaction-closed': ClosedInteraction
+  interface SessionEventMap {
+    /** A run requested an approval or the answer to a user question. Recorded outside the model transcript. */
+    'fleet/interaction-requested': FleetInteraction
+    /** The interaction was answered or withdrawn. Audit only; it cannot grant an action after recovery. */
+    'fleet/interaction-closed': ClosedInteraction
   }
 }
 
@@ -47,23 +49,22 @@ export type FleetInteractionRecord =
   | ({ seq: number; type: 'interaction-closed' } & ClosedInteraction)
 
 export function fleetInteractionRecord(event: SessionEvent): FleetInteractionRecord | undefined {
-  const record = pluginRecordOf(event)
-  if (record?.type !== 'plugin:fleet/interaction-requested' && record?.type !== 'plugin:fleet/interaction-closed') return
-  const data = record.data
+  if (event.type !== 'fleet/interaction-requested' && event.type !== 'fleet/interaction-closed') return
+  const data: unknown = event.data
   if (!indexed(data) || typeof data.requestId !== 'string' || !uuid.test(data.requestId)
     || (data.kind !== 'approval' && data.kind !== 'question')) throw new TypeError('Invalid saved Fleet interaction')
   const { requestId, kind } = data
-  if (record.type === 'plugin:fleet/interaction-closed' && typeof data.answered === 'boolean') {
-    return { type: 'interaction-closed' as const, requestId, kind, answered: data.answered, seq: record.seq }
+  if (event.type === 'fleet/interaction-closed' && typeof data.answered === 'boolean') {
+    return { type: 'interaction-closed' as const, requestId, kind, answered: data.answered, seq: event.seq }
   }
-  if (record.type === 'plugin:fleet/interaction-requested') {
+  if (event.type === 'fleet/interaction-requested') {
     let interaction: FleetInteraction
     if (kind === 'approval' && typeof data.prompt === 'string') {
       interaction = { kind, requestId, prompt: data.prompt }
     } else if (kind === 'question' && Array.isArray(data.questions) && data.questions.every(isQuestion)) {
       interaction = { kind, requestId, questions: data.questions }
     } else throw new TypeError('Invalid saved Fleet request')
-    return { type: 'interaction-requested' as const, interaction, seq: record.seq }
+    return { type: 'interaction-requested' as const, interaction, seq: event.seq }
   }
   throw new TypeError('Invalid saved Fleet decision')
 }
@@ -75,7 +76,7 @@ export class FleetInteractions {
   askApproval(agent: Agent, request: ApprovalRequestParams, signal: AbortSignal): Promise<unknown> {
     const prompt = request.reason?.trim() || 'Confirm ' + request.toolName
     if (Buffer.byteLength(prompt) > 16384) throw new TypeError('Approval prompt exceeds Fleet limits')
-    return this.ask(agent, { kind: 'approval', requestId: randomUUID(), prompt }, signal, choice => {
+    return this.ask(agent, { kind: 'approval', requestId: randomUUID(), prompt }, signal, (choice) => {
       if (choice === 'once') return { outcome: 'allowed-once' }
       if (choice === 'deny') return { outcome: 'rejected' }
       throw new TypeError('Fleet approval allows one action or denial')
@@ -100,12 +101,13 @@ export class FleetInteractions {
       },
     )
     if (Buffer.byteLength(JSON.stringify(questions)) > 49152) throw new TypeError('Questions exceed Fleet limits')
-    return this.ask(agent, { kind: 'question', requestId: request.requestId, questions }, signal, value => {
+    return this.ask(agent, { kind: 'question', requestId: request.requestId, questions }, signal, (value) => {
       if (value !== null && typeof value === 'object' && 'cancelled' in value
         && value.cancelled === true && Object.keys(value).length === 1) return { cancelled: true }
       const answer = parseHostAnswer(value, questions.map(question => question.id))
       for (const entry of answer.answers) {
-        const question = questions.find(question => question.id === entry.id)!
+        const question = questions.find(question => question.id === entry.id)
+        if (question === undefined) throw new TypeError('An answer must address the original question')
         const options = new Set(question.options?.map(option => option.label))
         const count = entry.selected.length + (entry.custom?.trim() ? 1 : 0)
         if (count === 0 || (!question.multiSelect && count > 1)
@@ -129,7 +131,7 @@ export class FleetInteractions {
       if (!this.waiting.delete(requestId)) return
       signal.removeEventListener('abort', abort)
       try {
-        appendPluginRecord(agent.session, 'plugin:fleet/interaction-closed', { kind, requestId, answered })
+        agent.session.append('fleet/interaction-closed', { kind, requestId, answered })
       } catch (error: unknown) {
         promise.reject(error)
         if (answered) throw error
@@ -142,7 +144,7 @@ export class FleetInteractions {
     this.waiting.set(requestId, { agent, interaction, validate, settle })
     signal.addEventListener('abort', abort, { once: true })
     try {
-      appendPluginRecord(agent.session, 'plugin:fleet/interaction-requested', interaction)
+      agent.session.append('fleet/interaction-requested', interaction)
     } catch (error: unknown) {
       settle(false, error)
     }

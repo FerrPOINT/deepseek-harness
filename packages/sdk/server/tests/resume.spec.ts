@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createUserMessage, type ReasoningEffortId, type LlmModelReasoningInfo } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmError, type ReasoningEffortId, type LlmModelReasoningInfo } from '@deepseek-ai/dsh-llm'
 import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import ShellExecutor from '@deepseek-ai/dsh-shell'
@@ -30,6 +30,17 @@ function fleetCommand(key: string, input = 'original input') {
     key, input, sessionId: 'fleet:fixture-chat', deploymentId: 'fixture-alpha',
     revision: 'b'.repeat(64), requestHash: 'c'.repeat(64),
   }
+}
+
+function fleetPost(base: string, token: string, revision: string) {
+  return (path: string, key: string, value: object) => fetch(base + path, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + token, 'Idempotency-Key': key,
+      'X-DSH-Deployment-Revision': revision, 'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(value),
+  })
 }
 
 async function storageRoot(): Promise<string> {
@@ -335,10 +346,78 @@ describe('SDK persisted session resume', () => {
       .resolves.toEqual({ kind: 'not-found' })
   })
 
+  it('retains the authenticated task scope without deriving it from the prompt', async () => {
+    const root = await storageRoot()
+    const first = await initialized(root)
+    const agent = '11111111-1111-4111-8111-111111111111'
+    const run = { ...fleetCommand('fleet-test:task'), deploymentId: agent }
+    const trackerTask = {
+      task_id: '22222222-2222-4222-8222-222222222222',
+      project_id: '33333333-3333-4333-8333-333333333333',
+      agent_id: agent,
+      assignment_id: '44444444-4444-4444-8444-444444444444',
+      execution_id: '55555555-5555-4555-8555-555555555555',
+      machine_subject: '66666666-6666-4666-8666-666666666666',
+      tracker_instance_id: 'test-tracker',
+      assignment_version: 1,
+    }
+    const command = { ...run, workflow_task: 'MARKET-3', tracker_task: trackerTask }
+    const token = 'workflow-bearer-'.padEnd(64, '0')
+    const http = fleetHttpServer({
+      token, deploymentId: agent, revision: run.revision, provider: 'mock', model: 'mock',
+      workflowProof: 'a'.repeat(64), workflowTools: true,
+    }, { request: (method, params) => first.server.handleRequest(method, params) }, () => true)
+    http.listen(0, '127.0.0.1')
+    await once(http, 'listening')
+    cleanups.push(async () => { http.closeAllConnections(); http.close(); await once(http, 'close') })
+    const address = http.address()
+    if (address === null || typeof address === 'string') throw new Error('Missing test endpoint')
+    const payload = {
+      session_id: run.sessionId,
+      input: 'The prompt contains MARKET-999, unrelated to the assigned task.',
+      workflow_task: command.workflow_task,
+      tracker_task: trackerTask,
+    }
+    const post = fleetPost(`http://127.0.0.1:${address.port}`, token, run.revision)
+    const request = (body: typeof payload, lookup = false) =>
+      post(lookup ? '/v1/runs/lookup' : '/v1/runs', run.key, body)
+    expect(await (await fetch(`http://127.0.0.1:${address.port}/v1/capabilities`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })).json()).toMatchObject({ features: { workflow_task_binding: true } })
+    expect((await request({ ...payload, tracker_task: { ...trackerTask, agent_id: trackerTask.project_id } })).status).toBe(422)
+    const accepted = await request(payload)
+    expect(accepted.status).toBe(202)
+    const { run_id: runId } = await accepted.json() as { run_id: string }
+    await first.server.wait({ sessionId: runId })
+    expect(first.adapter.requests).toHaveLength(1)
+    expect((await request({ ...payload, workflow_task: 'MARKET-999' }, true)).status).toBe(409)
+    expect((await request(payload, true)).status).toBe(200)
+    await first.server.shutdown()
+    await first.ctx.fiber.dispose()
+
+    const restarted = await initialized(root)
+    await using persisted = await restarted.ctx.sessionPersistence.open(brandString<SessionId>(runId), 'read')
+    const { events } = await persisted.read()
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'agent/inbox/spliced',
+      data: expect.objectContaining({ inserted: expect.arrayContaining([expect.objectContaining({
+        source: expect.objectContaining({ fleetRun: expect.objectContaining({
+          taskScope: { workflow: 'MARKET-3', tracker: trackerTask },
+        }) }),
+      })]) }),
+    }))
+    expect(restarted.adapter.requests).toHaveLength(0)
+  })
+
   it('serves the common Fleet HTTP acceptance, status, SSE replay and exact controls', async () => {
     const root = await storageRoot()
     const first = await runtime(root)
-    const adapter = new MockAdapter([textResponse('http result'), 'hang'])
+    const rawProviderMessage = 'provider response with fixture credential'
+    const adapter = new MockAdapter([
+      textResponse('http result'),
+      'hang',
+      () => { throw new LlmError(rawProviderMessage, 'AUTH') },
+    ])
     first.ctx.llm.registerAdapter(['http-fixture'], adapter)
     await first.server.initialize({ cwd: root, provider: 'http-fixture', model: 'http-fixture' })
     const revision = 'b'.repeat(64)
@@ -356,11 +435,8 @@ describe('SDK persisted session resume', () => {
     const base = 'http://127.0.0.1:' + address.port
     const auth = { Authorization: 'Bearer ' + token }
     const request = { input: 'run once', session_id: 'fleet:fixture-chat', model: 'http-fixture' }
-    const post = (path: string, key: string, value = request) => fetch(base + path, {
-      method: 'POST',
-      headers: { ...auth, 'Idempotency-Key': key, 'X-DSH-Deployment-Revision': revision, 'Content-Type': 'application/json' },
-      body: JSON.stringify(value),
-    })
+    const send = fleetPost(base, token, revision)
+    const post = (path: string, key: string, value = request) => send(path, key, value)
 
     expect((await fetch(base + '/v1/capabilities')).status).toBe(401)
     expect(await (await fetch(base + '/v1/capabilities', { headers: auth })).json())
@@ -392,6 +468,14 @@ describe('SDK persisted session resume', () => {
     expect(stopped.status).toBe(200)
     expect(await stopped.json()).toMatchObject({ run_id: second.run_id, status: 'cancelled' })
 
+    const failed = await (await post('/v1/runs', 'key-three')).json()
+    const failedRun = '/v1/runs/' + failed.run_id
+    const failure = { code: 'AUTH', message: 'Model request failed (AUTH)' }
+    const failureEvents = await (await fetch(base + failedRun + '/events', { headers: auth })).text()
+    expect(failureEvents).toContain('event: run.failed')
+    expect(failureEvents).toContain(JSON.stringify(failure))
+    expect(failureEvents).not.toContain(rawProviderMessage)
+
     await first.server.shutdown()
     await first.ctx.fiber.dispose()
     const restarted = await runtime(root)
@@ -403,6 +487,9 @@ describe('SDK persisted session resume', () => {
       .toMatchObject({ run_id: receipts[0].run_id, status: 'completed', replayed: true })
     expect(await (await fetch(base + run, { headers: auth })).json())
       .toMatchObject({ status: 'completed', output: 'http result', completed: true })
+    const failureReadback = await (await fetch(base + failedRun, { headers: auth })).json()
+    expect(failureReadback).toMatchObject({ status: 'failed', error: failure })
+    expect(JSON.stringify(failureReadback)).not.toContain(rawProviderMessage)
     expect(afterRestart.requests).toHaveLength(0)
   })
 
@@ -443,11 +530,8 @@ describe('SDK persisted session resume', () => {
     const base = 'http://127.0.0.1:' + address.port
     const auth = { Authorization: 'Bearer ' + token }
     const get = (path: string) => fetch(base + path, { headers: auth })
-    const post = (path: string, value: object, key = '') => fetch(base + path, {
-      method: 'POST',
-      headers: { ...auth, 'Idempotency-Key': key, 'X-DSH-Deployment-Revision': revision, 'Content-Type': 'application/json' },
-      body: JSON.stringify(value),
-    })
+    const send = fleetPost(base, token, revision)
+    const post = (path: string, value: object, key = '') => send(path, key, value)
     const submit = async (key: string) => {
       const response = await post('/v1/runs', { input: key, session_id: 'fleet:fixture-chat' }, key)
       expect(response.status).toBe(202)
@@ -499,6 +583,20 @@ describe('SDK persisted session resume', () => {
     expect(cancelled).toContain('event: run.cancelled')
     expect(outcomes).toEqual([reply, 'allowed-once'])
     expect(adapter.requests).toHaveLength(1)
+
+    await server.shutdown()
+    await ctx.fiber.dispose()
+    const restarted = await initialized(root)
+    const runId = alpha.split('/').at(-1)!
+    await expect(restarted.server.handleRequest('fleet/run/get', { runId })).resolves.toMatchObject({
+      status: 'completed',
+      pending: [],
+      events: expect.arrayContaining([
+        expect.objectContaining({ type: 'interaction-requested', interaction: { kind: 'approval', requestId: approval, prompt: 'Save the report?' } }),
+        expect.objectContaining({ type: 'interaction-closed', kind: 'approval', requestId: approval, answered: true }),
+      ]),
+    })
+    expect(restarted.adapter.requests).toHaveLength(0)
   })
 
   it('stops only the addressed live Fleet run and persists its cancellation', async () => {

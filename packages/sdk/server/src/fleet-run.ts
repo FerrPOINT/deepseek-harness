@@ -1,19 +1,22 @@
 /** Stable Fleet run identity and receipts projected from the native Session log. */
 
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { LLM_FAILURE_CODES, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import { fleetInteractionRecord, type FleetInteraction, type FleetInteractionRecord } from './fleet-interactions.ts'
+import { fleetRunAdmission, fleetTaskScope, type FleetTaskScope } from './fleet/task-scope.mjs'
 
 const prefix = 'fleet-run-'
 
-interface FleetRunIdentity {
+export interface FleetRunIdentity {
   readonly sessionId: string
   readonly deploymentId: string
   readonly revision: string
   readonly requestHash: string
+  readonly taskScope?: FleetTaskScope
 }
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -42,7 +45,7 @@ export function requireOrdinarySession(sessionId: string): void {
 
 const rpcIdentifier = /^[a-zA-Z0-9_:.@/-]{1,255}$/
 const sha256 = /^[a-f0-9]{64}$/
-const requestFields = new Set(['key', 'input', 'sessionId', 'deploymentId', 'revision', 'requestHash'])
+const requestFields = new Set(['key', 'input', 'sessionId', 'deploymentId', 'revision', 'requestHash', 'workflow_task', 'tracker_task'])
 
 function isIdentifier(value: unknown): value is string {
   return typeof value === 'string' && rpcIdentifier.test(value)
@@ -62,7 +65,8 @@ export function fleetRunParams(params: Record<string, unknown> | undefined): Fle
     || typeof input !== 'string' || !input.trim() || Buffer.byteLength(input) > 1024 * 1024) {
     throw new TypeError('Invalid Fleet request identity or input')
   }
-  return { key, input, sessionId, deploymentId, revision, requestHash }
+  const taskScope = fleetTaskScope(params.workflow_task, params.tracker_task, deploymentId)
+  return { key, input, sessionId, deploymentId, revision, requestHash, ...(taskScope === undefined ? {} : { taskScope }) }
 }
 
 export function fleetRunAddress(params: Record<string, unknown> | undefined, allowCursor = false) {
@@ -78,17 +82,6 @@ export function fleetRunAddress(params: Record<string, unknown> | undefined, all
   return { sessionId: runId, after }
 }
 
-/** A Fleet session has one submitted prompt. Queue removal never erases its original receipt. */
-function fleetRunAdmission(events: readonly SessionEvent[]) {
-  for (const event of events) {
-    if (event.type !== 'agent/inbox/spliced' || event.data.target !== 'next-turn') continue
-    for (const prompt of event.data.inserted) {
-      if ('fleetRun' in prompt.source) return { prompt, identity: prompt.source.fleetRun, seq: event.seq }
-    }
-  }
-  return undefined
-}
-
 export function fleetRunAdmissionReceipt(runId: SessionId, events: readonly SessionEvent[], params: FleetRunParams) {
   const admission = fleetRunAdmission(events)
   if (admission === undefined) return undefined
@@ -96,6 +89,7 @@ export function fleetRunAdmissionReceipt(runId: SessionId, events: readonly Sess
   const block = prompt.content[0]
   if (identity.sessionId !== params.sessionId || identity.deploymentId !== params.deploymentId
     || identity.revision !== params.revision || identity.requestHash !== params.requestHash
+    || !isDeepStrictEqual(identity.taskScope, params.taskScope)
     || prompt.content.length !== 1 || block?.type !== 'text' || block.text !== params.input) {
     return { kind: 'conflict' as const }
   }
@@ -104,6 +98,10 @@ export function fleetRunAdmissionReceipt(runId: SessionId, events: readonly Sess
 
 type TerminalStatus = 'completed' | 'cancelled' | 'failed' | 'interrupted'
 type FleetRunStatus = 'queued' | 'running' | TerminalStatus
+interface FleetRunError {
+  message: string
+  code?: string
+}
 type FleetRunEvent =
   | { seq: number; type: 'accepted'; messageId: string }
   | { seq: number; type: 'started' }
@@ -120,6 +118,14 @@ function terminalStatus(reason: string): TerminalStatus {
   }
 }
 
+function fleetRunError(code: string | undefined): FleetRunError {
+  if (code !== undefined && code !== 'UNKNOWN'
+    && (Object.hasOwn(LLM_FAILURE_CODES, code) || /^HTTP_[1-5]\d{2}$/.test(code))) {
+    return { code, message: `Model request failed (${code})` }
+  }
+  return { message: 'DSH run failed' }
+}
+
 export function fleetRunTerminal(status: FleetRunStatus): boolean {
   return status !== 'queued' && status !== 'running'
 }
@@ -131,6 +137,7 @@ export function fleetRunSnapshot(sessionId: SessionId, log: readonly SessionEven
   const { prompt, identity, seq } = admission
   const events: FleetRunEvent[] = [{ seq, type: 'accepted', messageId: prompt.id }]
   let status: FleetRunStatus = 'queued'
+  let error: FleetRunError | undefined
   let openTurn: number | undefined
   let owningTurn: number | undefined
   let output = ''
@@ -159,9 +166,12 @@ export function fleetRunSnapshot(sessionId: SessionId, log: readonly SessionEven
     } else if (event.type === 'turn/end') {
       openTurn = undefined
       if (event.data.turn === owningTurn) {
-        const reason = event.data.reason.kind
-        status = terminalStatus(reason)
-        events.push({ seq: event.seq, type: 'ended', status, reason })
+        const reason = event.data.reason
+        status = terminalStatus(reason.kind)
+        if (status === 'failed') {
+          error = fleetRunError(reason.kind === 'error' ? reason.error.code : undefined)
+        }
+        events.push({ seq: event.seq, type: 'ended', status, reason: reason.kind })
         break
       }
     } else if (owningTurn !== undefined) {
@@ -181,6 +191,7 @@ export function fleetRunSnapshot(sessionId: SessionId, log: readonly SessionEven
     sessionId: identity.sessionId,
     revision: identity.revision,
     status,
+    ...(error === undefined ? {} : { error }),
     output,
     pending: fleetRunTerminal(status) ? [] : [...pending.values()],
     cursor: events.at(-1)?.seq ?? seq,

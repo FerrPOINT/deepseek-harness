@@ -27,6 +27,12 @@
       "path": "../../core/agent"
     },
     {
+      "path": "../../core/tools"
+    },
+    {
+      "path": "../../subprocess/subprocess"
+    },
+    {
       "path": "../../attachment/attachment"
     },
     {

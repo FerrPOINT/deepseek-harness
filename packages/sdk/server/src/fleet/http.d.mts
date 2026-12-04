@@ -1,0 +1,17 @@
+import type { Server } from 'node:http'
+
+interface FleetDeployment {
+  token: string
+  revision: string
+  deploymentId: string
+  provider: string
+  model: string
+  workflowProof?: string
+  workflowTools?: boolean
+}
+
+interface FleetRunPeer {
+  request(method: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
+}
+
+export function fleetHttpServer(config: FleetDeployment, peer: FleetRunPeer, isReady: () => boolean): Server

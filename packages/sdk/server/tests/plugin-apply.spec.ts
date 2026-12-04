@@ -19,6 +19,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SubagentRuntime, { NO_START_CAPABILITIES } from '@deepseek-ai/dsh-subagent'
 import * as jsonrpc from '../src/index.ts'
+import { apply as registerWorkflowTools } from '../src/fleet/workflow-tools.mjs'
 
 /**
  * Mount the real namespace plugin with in-memory stdio and exit hooks. Covers
@@ -180,6 +181,33 @@ async function mockCompletionServer(): Promise<{ url: string; requests: unknown[
 }
 
 describe('dsh-sdk-jsonrpc-server plugin apply', () => {
+  it('reports Workflow tool registration over the SDK worker transport', async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-workflow-tools-'))
+    const harness = await mountPlugin(storageDir, {
+      beforeServer: (ctx) => { ctx.llm.registerAdapter(['workflow-fixture'], new DelayedAdapter()) },
+    })
+    vi.stubEnv('FLEET_AGENT_ID', '11111111-1111-4111-8111-111111111111')
+    vi.stubEnv('TASKTRACKER_TOKEN', 'fixture-tracker-token')
+    vi.stubEnv('PROJECT_WORKFLOW_API_TOKEN', 'fixture-workflow-token')
+    try {
+      harness.send({ jsonrpc: '2.0', id: 'init', method: 'initialize',
+        params: { cwd: storageDir, provider: 'workflow-fixture', model: 'apply-model' } })
+      expect(await harness.waitForFrame(frame => frame.id === 'init', 'initialize response'))
+        .toMatchObject({ result: { serverInfo: { name: 'deepseek-harness-sdk-runtime' } } })
+      harness.send({ jsonrpc: '2.0', id: 'without-tools', method: 'fleet/run/ready', params: {} })
+      expect(await harness.waitForFrame(frame => frame.id === 'without-tools', 'ready without Workflow tools'))
+        .toMatchObject({ result: { kind: 'ready', workflowTools: false } })
+      registerWorkflowTools(harness.ctx)
+      harness.send({ jsonrpc: '2.0', id: 'with-tools', method: 'fleet/run/ready', params: {} })
+      expect(await harness.waitForFrame(frame => frame.id === 'with-tools', 'ready with Workflow tools'))
+        .toMatchObject({ result: { kind: 'ready', workflowTools: true } })
+    } finally {
+      vi.unstubAllEnvs()
+      await harness.dispose()
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
   it('serves initialize over the injected stdio pair', async () => {
     const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-apply-init-'))
     vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
