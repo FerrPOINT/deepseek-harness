@@ -61,6 +61,8 @@ docker compose --project-name fleet-dsh-alpha --env-file /absolute/path/alpha.en
 ~~~
 
 The Compose health check authenticates to the private DSH endpoint with `fleet.token`.
+The Fleet endpoint becomes ready after the SDK worker initializes and confirms
+the durable run store. Both checks share one 60-second startup deadline.
 
 For a Workflow role, Fleet puts the selected variable names in `workflowEnvKeys`.
 DSH starts the worker with those installed values and publishes their
