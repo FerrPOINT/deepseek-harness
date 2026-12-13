@@ -101,8 +101,15 @@ Use `previous_result` to read the accepted predecessor from the current assignme
 The Developer generation includes Fleet's read-only workspace command policy
 and its SHA-256 digest. The transport exposes the workspace operation only when
 the policy digest and installed tools are verified. The operation requires the
-generation's bearer token and `X-DSH-Deployment-Revision`. Git and Forge commands
-run through the same bounded policy used by Fleet's managed Hermes runtime.
+generation's bearer token and `X-DSH-Deployment-Revision`. Fleet prepares the
+checkout through this policy.
+
+In the active Developer run, use `forge_workspace` to read the assigned
+workspace and profile, push an exact commit, read the remote candidate,
+prepare that source, run published checks, and link its pull request.
+The tool reads the current Tracker assignment and verifies the Forge session
+for each call. Use the original Forge operation UUID to read an uncertain
+prepare or check. Use the shell to edit and commit local files.
 
 The research generation includes Fleet's research policy and its SHA-256
 digest. It advertises background run support after confirming the installed

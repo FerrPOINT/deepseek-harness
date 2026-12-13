@@ -13,9 +13,11 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const agentId = '11111111-1111-4111-8111-111111111111'
   const trackerToken = 'fixture-tracker-token'
   const workflowToken = 'fixture-workflow-token'
+  const forgeToken = 'fixture-forge-token'
   vi.stubEnv('FLEET_AGENT_ID', agentId)
   vi.stubEnv('TASKTRACKER_TOKEN', trackerToken)
   vi.stubEnv('PROJECT_WORKFLOW_API_TOKEN', workflowToken)
+  vi.stubEnv('CICD_API_TOKEN', forgeToken)
   const tools = new Map<string, { tool: ToolDefinition; options: ToolRegistrationOptions }>()
   const register = (tool: ToolDefinition, options: ToolRegistrationOptions) => {
     tools.set(tool.name, { tool, options })
@@ -29,6 +31,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   apply({ tools: { register }, subprocess: { spawn } } as unknown as Context)
   const tracker = tools.get('task_tracker')!
   const workflow = tools.get('project_workflow')!
+  const forge = tools.get('forge_workspace')!
   const scope = {
     workflow: 'MARKET-3',
     tracker: {
@@ -43,7 +46,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     },
   }
   const signal = new AbortController().signal
-  const run = (withScope: boolean): ToolRunContext => ({
+  const run = (withScope: boolean, task = scope): ToolRunContext => ({
     signal,
     agent: {
       session: {
@@ -51,7 +54,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
         ownEvents: () => withScope ? [{
           type: 'agent/inbox/spliced',
           data: { target: 'next-turn', inserted: [{
-            source: { kind: 'user', fleetRun: { deploymentId: agentId, taskScope: scope } },
+            source: { kind: 'user', fleetRun: { deploymentId: agentId, taskScope: task } },
           }] },
         }] : [],
       },
@@ -265,4 +268,45 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce({ text: JSON.stringify({ ...current, assignment: { ...current.assignment, version: 8 } }), lossy: false })
   await expect(tracker.tool.execute(artifact, run(true))).rejects.toThrow('Tracker assignment changed')
   expect(spawn).toHaveBeenCalledTimes(1)
+
+  const forgeSession = '11111111-2222-4333-8444-555555555555'
+  const workspace = '22222222-2222-4333-8444-555555555555'
+  const repository = '33333333-2222-4333-8444-555555555555'
+  const developer = { ...scope, tracker: { ...scope.tracker, forge_session_id: forgeSession } }
+  const developerContext = {
+    stage: 'Development', status: 'InProgress', root_task_id: scope.tracker.task_id,
+    assignment: { ...developer.tracker, version: 7 },
+    source_binding: {
+      task_id: scope.tracker.task_id, root_task_id: scope.tracker.task_id, project_id: scope.tracker.project_id,
+      tracker_instance_id: scope.tracker.tracker_instance_id, development_workspace_id: workspace, repository_id: repository,
+      candidate_ref: `refs/heads/sdlc/${scope.tracker.task_id}`, base_ref: 'refs/heads/main',
+    },
+  }
+  const forgeDetails = {
+    workspace: { id: workspace, repository_id: repository, tracker_project_id: scope.tracker.project_id,
+      tracker_instance_id: scope.tracker.tracker_instance_id },
+    session: { id: forgeSession, workspace_id: workspace, task_id: scope.tracker.task_id,
+      owner_subject: scope.tracker.machine_subject, ended_at: null },
+  }
+  spawn.mockClear()
+  await expect(forge.tool.execute({ action: 'workspace' }, run(false))).rejects.toThrow('No Fleet task assignment')
+  await expect(forge.tool.execute({ action: 'workspace' }, run(true))).rejects.toThrow('No Forge session')
+  expect(spawn).not.toHaveBeenCalled()
+
+  text.mockReturnValueOnce({ text: JSON.stringify(developerContext), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ ...forgeDetails, session: { ...forgeDetails.session, id: workspace } }), lossy: false })
+  await expect(forge.tool.execute({ action: 'workspace' }, run(true, developer))).rejects.toThrow('Forge workspace or session')
+  expect(spawn).toHaveBeenCalledTimes(2)
+
+  text.mockReturnValueOnce({ text: JSON.stringify(developerContext), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(forgeDetails), lossy: false })
+    .mockReturnValueOnce({ text: forgeToken, lossy: false })
+  await expect(forge.tool.execute({ action: 'check', recipe: 'publication', commit: 'a'.repeat(40),
+    expected_version: 12, operation_id: repository }, run(true, developer)))
+    .resolves.toEqual({ exit_code: 0, output: '[credential]' })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'check', '--workspace', workspace,
+      '--operation-id', repository, '--expected-version', '12', '--recipe', 'publication', '--commit', 'a'.repeat(40)],
+    env: { CICD_API_TOKEN: forgeToken },
+  }))
 })

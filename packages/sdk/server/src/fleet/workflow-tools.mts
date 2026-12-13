@@ -7,6 +7,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { ToolActivationContext, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { executeForgeWorkspace, forgeActions } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 import { fleetRunAdmission, fleetTaskScope } from './task-scope.mjs'
 
@@ -120,8 +121,10 @@ export function apply(ctx: Context) {
   }
   const trackerEnv = { TASKTRACKER_TOKEN }
   const workflowEnv = { PROJECT_WORKFLOW_API_TOKEN, PROJECT_WORKFLOW_MODE: 'platform' }
-  const redact = (value: string) => value.replaceAll(trackerEnv.TASKTRACKER_TOKEN, '[credential]')
-    .replaceAll(workflowEnv.PROJECT_WORKFLOW_API_TOKEN, '[credential]')
+  const forgeToken = process.env.CICD_API_TOKEN
+  const credentials = [trackerEnv.TASKTRACKER_TOKEN, workflowEnv.PROJECT_WORKFLOW_API_TOKEN]
+  if (forgeToken) credentials.push(forgeToken)
+  const redact = (value: string) => credentials.reduce((text, credential) => text.replaceAll(credential, '[credential]'), value)
   const when = ({ agent }: ToolActivationContext) => scopeFor(agent, FLEET_AGENT_ID) !== undefined
   const requireScope = ({ agent }: ToolRunContext) => {
     const scope = scopeFor(agent, FLEET_AGENT_ID)
@@ -146,6 +149,31 @@ export function apply(ctx: Context) {
 
   const readContext = (scope: FleetTaskScope, signal: AbortSignal) =>
     execute([trackerProgram, 'sdlc', 'context', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
+
+  if (forgeToken) {
+    ctx.tools.register(defineTool({
+      name: 'forge_workspace',
+      description: 'Use Forge and authenticated Git for the current Developer assignment. Use the shell to edit and commit local files.',
+      parameters: {
+        action: { type: 'string', required: true, enum: forgeActions },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID for prepare, check, or operation lookup.' },
+        expected_version: { type: 'integer', description: 'Expected workspace version for prepare or check.' },
+        commit: { type: 'string', description: 'Full candidate SHA for push, prepare, or check.' },
+        recipe: { type: 'string', description: 'Published Forge recipe for check.' },
+        title: { type: 'string', description: 'Title for create_pr.' },
+        description: { type: 'string', description: 'Pull request description for create_pr.' },
+      },
+      output,
+      timeoutMs: 120000,
+      async execute(args, exec) {
+        const scope = requireScope(exec)
+        if (!scope.tracker.forge_session_id) throw new Error('No Forge session for the current Developer assignment')
+        const current = await readContext(scope, exec.signal)
+        if (current.exit_code !== 0) return current
+        return executeForgeWorkspace(args, scope, currentContext(current.output, scope), forgeToken, exec.signal, execute)
+      },
+    }), { when: ({ agent }) => scopeFor(agent, FLEET_AGENT_ID)?.tracker.forge_session_id !== undefined })
+  }
 
   async function uploadArtifact(scope: FleetTaskScope, fileName: string | undefined, content: string | undefined, signal: AbortSignal) {
     if (!fileName || Buffer.byteLength(fileName) > 255 || fileName !== fileName.trim()
