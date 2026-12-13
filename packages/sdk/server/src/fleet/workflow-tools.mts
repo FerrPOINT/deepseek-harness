@@ -10,7 +10,7 @@ export const name = 'fleet-workflow-tools'
 export const inject = ['tools', 'subprocess']
 
 const trackerProgram = '/usr/local/bin/task-tracker'
-const workflowProgram = '/opt/project-workflow/bin/project-workflow'
+const workflowProgram = '/usr/local/bin/project-workflow'
 const maxBytes = 128 * 1024
 const reads = new Map([
   ['context', ['context']], ['input', ['input']], ['questions', ['questions']],

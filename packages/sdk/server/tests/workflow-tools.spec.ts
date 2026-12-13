@@ -81,7 +81,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce({ text: workflowToken, lossy: false })
   await expect(workflow.tool.execute({}, run(true))).resolves.toEqual({ exit_code: 0, output: '[credential]' })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
-    argv: ['/opt/project-workflow/bin/project-workflow', '--json', 'step', '--task=MARKET-3'],
+    argv: ['/usr/local/bin/project-workflow', '--json', 'step', '--task=MARKET-3'],
     env: { PROJECT_WORKFLOW_API_TOKEN: workflowToken, PROJECT_WORKFLOW_MODE: 'platform' },
   }))
 })
