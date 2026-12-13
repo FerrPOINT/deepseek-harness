@@ -1,5 +1,7 @@
 # DSH deployment for Fleet
 
+English | [中文](README.zh.md)
+
 Build the DSH image here. In a managed PDLC Kubernetes installation, Fleet owns the agent UUID, active revision, and start and stop requests. Base applies the generation with its private configuration, credentials, workspace, and data. Follow the [Base Kubernetes guide](https://github.com/FerrPOINT/services-base/blob/main/deploy/kubernetes/README.md) to configure and operate the managed agent.
 
 ## Image
@@ -98,18 +100,9 @@ assignment and checksum, then removes the temporary upload file.
 
 Use `previous_result` to read the accepted predecessor from the current assignment. Use `read_artifact` with that result's attachment reference and SHA-256 to read a sealed UTF-8 report. An Architect saves the plan with `save_decomposition` and reads the saved revision with `decomposition_revision`. After an uncertain save, use `decomposition_operation` with the original operation key before retrying.
 
-The Developer generation includes Fleet's read-only workspace command policy
-and its SHA-256 digest. The transport exposes the workspace operation only when
-the policy digest and installed tools are verified. The operation requires the
-generation's bearer token and `X-DSH-Deployment-Revision`. Fleet prepares the
-checkout through this policy.
+The Developer generation includes Fleet's workspace command policy and its SHA-256 digest. The transport exposes the workspace operation only when the policy digest and installed tools are verified. The operation requires the generation's bearer token and `X-DSH-Deployment-Revision`. Fleet prepares the checkout through this policy.
 
-In the active Developer run, use `forge_workspace` to read the assigned
-workspace and profile, push an exact commit, read the remote candidate,
-prepare that source, run published checks, and link its pull request.
-The tool reads the current Tracker assignment and verifies the Forge session
-for each call. Use the original Forge operation UUID to read an uncertain
-prepare or check. Use the shell to edit and commit local files.
+In the active Developer run, use `forge_workspace` to read the assigned workspace and profile, push an exact commit, read the remote candidate, prepare that source, run published checks, and link its pull request. The tool reads the current Tracker assignment and verifies the Forge session for each call. Use the original Forge operation UUID to read an uncertain prepare or check. Use the shell to edit and commit local files.
 
 The research generation includes Fleet's research policy and its SHA-256
 digest. It advertises background run support after confirming the installed
