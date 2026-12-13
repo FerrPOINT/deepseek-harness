@@ -54,6 +54,8 @@ docker compose --project-name fleet-dsh-alpha --env-file /absolute/path/alpha.en
 
 Compose 健康检查用 `fleet.token` 向 DSH 私有端点认证。SDK 工作进程初始化并确认运行记录已可持久化后，Fleet 端点进入就绪状态。两项检查共用 60 秒的启动时限。
 
+PM 的讨论运行在专用的 DSH 运行时中，使用独立的 `DSH_HOME`、工作目录和 Bearer token。在 Fleet 描述文件中设置 `discussion.baseURL` 和 `discussion.systemPrompt`，并将 `patches` 设为空列表。启动器使用 `sdk-minimal`，确认工作进程注册的工具数量为零后才公布 `discussion_profile`。讨论端点接受对话输入，并拒绝 Workflow 任务分配和研究运行。该配置使用已批准的模型，配置后可使用签名 AI Hub 回调。
+
 对于 Workflow 角色，Fleet 在 `workflowEnvKeys` 中写入所选变量的名称。DSH 使用部署中已配置的值启动工作进程，并在经过认证的能力响应中提供这些值的 `workflow_environment_sha256` 校验凭据。生成凭据时使用部署修订版本以及工作进程 Fleet 端点所用的同一 Bearer token。SDK 工作进程确认已注册两个角色工具后，部署才声明支持 Workflow 任务。
 
 Fleet 在经过认证的运行请求中提交 Tracker 任务分配和 Workflow 任务键。查询运行接收记录及重启后，这些信息仍与原生会话绑定。在已分配的运行中，`task_tracker` 和 `project_workflow` 工具使用当前任务和配置的服务身份调用已安装的 CLI。Shell 工具继续使用常规凭据过滤规则。

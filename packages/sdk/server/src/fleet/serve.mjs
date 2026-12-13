@@ -10,6 +10,36 @@ import { fleetHttpServer } from './http.mjs'
 import { workflowEnvironmentProof } from './workflow-env.mjs'
 import { prepareWorkspaceCommand } from './workspace-command.mjs'
 
+function discussionEnvironment(config, env) {
+  const { discussion, provider, model, hubCallbackOrigin, patches } = config
+  if (!discussion || typeof discussion.baseURL !== 'string'
+    || typeof discussion.systemPrompt !== 'string' || !discussion.systemPrompt.trim()
+    || patches.length !== 0 || config.workflowEnvKeys !== undefined
+    || config.researchPolicySha256 !== undefined || config.workspaceCommandSha256 !== undefined
+    || config.workspaceGitEnv !== undefined || typeof env.DSH_HOME !== 'string' || !isAbsolute(env.DSH_HOME)) {
+    throw new Error('Invalid Fleet discussion profile')
+  }
+  const origin = new URL(discussion.baseURL)
+  if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.hash || origin.search) {
+    throw new Error('Invalid Fleet discussion model URL')
+  }
+  const transport = {
+    displayName: provider, api: 'openai-completions', baseURL: discussion.baseURL,
+    models: [{ id: model, name: model }],
+    ...(hubCallbackOrigin === undefined ? { apiKeyEnv: 'DSH_MODEL_API_KEY' } : {}),
+  }
+  return {
+    PATH: env.PATH,
+    HOME: env.DSH_HOME,
+    DSH_HOME: env.DSH_HOME,
+    NODE_EXTRA_CA_CERTS: env.NODE_EXTRA_CA_CERTS,
+    NARB_DISABLE_NATIVE_CACHE: env.NARB_DISABLE_NATIVE_CACHE,
+    DSH_MODEL_API_KEY: hubCallbackOrigin === undefined ? env.DSH_MODEL_API_KEY : undefined,
+    DSH_SYSTEM_PROMPT: discussion.systemPrompt,
+    DSH_DISCUSSION_PROVIDERS: JSON.stringify({ [provider]: transport }),
+  }
+}
+
 async function main(configPath) {
   const config = JSON.parse(await readFile(configPath, 'utf8'))
   const { cwd, provider, model, patches, port, tokenFile } = config
@@ -22,7 +52,8 @@ async function main(configPath) {
   const token = (await readFile(tokenFile, 'utf8')).trim()
   let ready = false
   let shuttingDown = false
-  const env = { ...process.env }
+  const discussion = config.discussion !== undefined
+  const env = discussion ? discussionEnvironment(config, process.env) : { ...process.env }
   const workflowProof = workflowEnvironmentProof(config.workflowEnvKeys, env, token, config.revision)
   const workflowTools = workflowProof !== undefined
     && env.FLEET_AGENT_ID === config.deploymentId && env.FLEET_CLI_PROTOCOL === 'configured-cli-v1'
@@ -31,6 +62,7 @@ async function main(configPath) {
   const researchPolicySha256 = config.researchPolicySha256
   const signedHubCallback = config.hubCallbackOrigin !== undefined
   const workerPatches = [...patches]
+  if (discussion) workerPatches.push(fileURLToPath(new URL('./discussion.patch.yml', import.meta.url)))
   if (workflowTools) workerPatches.push(fileURLToPath(new URL('./workflow-tools.patch.yml', import.meta.url)))
   if (signedHubCallback) workerPatches.push(fileURLToPath(new URL('./hub-model.patch.yml', import.meta.url)))
   if (researchPolicySha256 !== undefined) {
@@ -53,11 +85,12 @@ async function main(configPath) {
     workerPatches.push(fileURLToPath(new URL('./research-tool.patch.yml', import.meta.url)))
   }
   const server = fleetHttpServer({
-    ...config, token, workflowProof, workflowTools, workspaceCommand, researchPolicySha256, signedHubCallback,
+    ...config, token, workflowProof, workflowTools, workspaceCommand, researchPolicySha256, signedHubCallback, discussion,
   }, {
     request: (...args) => peer.request(...args),
   }, () => ready)
-  const worker = spawn('dsh', ['--profile', 'sdk', ...workerPatches.flatMap(path => ['--patch', path])], {
+  const worker = spawn('dsh', ['--profile', discussion ? 'sdk-minimal' : 'sdk',
+    ...workerPatches.flatMap(path => ['--patch', path])], {
     cwd,
     env,
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -94,6 +127,7 @@ async function main(configPath) {
     if (result.serverInfo?.name !== 'deepseek-harness-sdk-runtime') throw new Error('Wrong SDK worker')
     const transport = await peer.request('fleet/run/ready', {}, startup)
     if (transport.kind !== 'ready') throw new Error('Worker has no durable Fleet run store')
+    if (discussion && transport.toolCount !== 0) throw new Error('Discussion worker has tools enabled')
     if (workflowTools && transport.workflowTools !== true) throw new Error('Worker did not register the Fleet Workflow tools')
     if (researchPolicySha256 !== undefined && transport.researchTools !== true) {
       throw new Error('Worker did not register the Fleet research tool')
