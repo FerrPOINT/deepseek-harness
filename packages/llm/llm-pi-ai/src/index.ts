@@ -113,6 +113,10 @@ declare module '@deepseek-ai/cordis' {
      * @returns headers passed to pi-ai after Harness attribution is applied.
      */
     'llm-pi-ai/request-headers'(request: PiAiRequestHeaderContext, headers: Headers, next: () => Headers): Headers
+    /** Select a request-local HTTP transport for an already resolved model. */
+    'llm-pi-ai/request-fetch'(
+      request: PiAiRequestHeaderContext, next: () => typeof fetch | undefined,
+    ): typeof fetch | undefined
   }
 }
 
@@ -254,6 +258,7 @@ export function apply(ctx: Context, config: Config): void {
     resolveApiKey,
     auth,
     prepareHeaders: (request, headers) => ctx.waterfall('llm-pi-ai/request-headers', request, headers, () => headers),
+    requestFetch: request => ctx.waterfall('llm-pi-ai/request-fetch', request, () => undefined),
     resolveAttachments: () => ctx.get('attachments'),
     resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(
       attachments,

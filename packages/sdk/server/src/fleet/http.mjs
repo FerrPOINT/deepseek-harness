@@ -59,7 +59,7 @@ async function readRequest(request, limit = 2 * 1024 * 1024) {
   return { value, requestHash: createHash('sha256').update(body).digest('hex') }
 }
 
-function capability({ deploymentId, revision, workflowProof, workflowTools, workspaceCommand, researchPolicySha256 }) {
+function capability({ deploymentId, revision, workflowProof, workflowTools, workspaceCommand, researchPolicySha256, signedHubCallback }) {
   return {
     object: 'dsh.api_server.capabilities',
     platform: 'dsh',
@@ -86,6 +86,7 @@ function capability({ deploymentId, revision, workflowProof, workflowTools, work
       ...(workflowTools === true ? { workflow_task_binding: true } : {}),
       ...(workspaceCommand ? { workspace_command: true } : {}),
       ...(researchPolicySha256 === undefined ? {} : { background_run_binding: true }),
+      ...(signedHubCallback === true ? { signed_hub_callback: true } : {}),
     },
     endpoints: workspaceCommand ? { ...endpoints, workspace_command: workspaceEndpoint } : endpoints,
   }

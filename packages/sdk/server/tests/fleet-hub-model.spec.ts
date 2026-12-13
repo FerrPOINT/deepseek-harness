@@ -1,0 +1,107 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { createHubModelTransport } from '../src/fleet/hub-model.mjs'
+
+const deploymentId = '00000000-0000-4000-8000-000000000001'
+const generation = '00000000-0000-4000-8000-000000000002'
+const researchId = '00000000-0000-4000-8000-000000000003'
+const nativeRun = 'fleet-run-' + 'a'.repeat(64)
+const descriptor = {
+  deploymentId, revision: 'b'.repeat(64), provider: 'fleet-hub', model: 'fixture-model',
+  hubCallbackOrigin: 'https://fleet.example.test', researchPolicySha256: 'c'.repeat(64),
+}
+const token = 'fc_' + 'd'.repeat(64)
+const request = {
+  baseURL: 'https://fleet-managed-model.invalid/v1', provider: descriptor.provider,
+  model: descriptor.model, sessionId: nativeRun,
+}
+const admission = {
+  deploymentId, revision: descriptor.revision, sessionId: `fleet-background:${researchId}:${deploymentId}`,
+}
+const agent = (identity = admission) => ({
+  session: {
+    id: nativeRun,
+    ownEvents: () => [{
+      type: 'agent/inbox/spliced', seq: 1, data: { target: 'next-turn', inserted: [{ source: { fleetRun: identity } }] },
+    }],
+  },
+})
+const boundary = { openTurnStartSeq: 2, lastStepStartSeq: 4 }
+const completion = {
+  object: 'chat.completion', id: 'fixture-1', model: descriptor.model, created: 1,
+  choices: [{
+    index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, reasoning_content: 'fixture reason',
+      tool_calls: [{ id: 'call_fixture', type: 'function', function: { name: 'fleet_research', arguments: '{}' } }],
+    },
+  }],
+  usage: { prompt_tokens: 3, completion_tokens: 6, total_tokens: 9 },
+}
+
+function sdkRequest(text = 'fixture') {
+  return new Request(request.baseURL + '/chat/completions', {
+    method: 'POST',
+    headers: { authorization: 'Bearer SDK_SENTINEL' },
+    body: JSON.stringify({
+      model: descriptor.model, messages: [{ role: 'user', content: text }], stream: true,
+      stream_options: { include_usage: true },
+    }),
+  })
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+it('uses Fleet immutable inference custody and returns a pi-compatible completion', async () => {
+  const calls: { request_id: string; native_run_id: string; invocation: Record<string, unknown> }[] = []
+  vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+    expect(input).toBe(`https://fleet.example.test/internal/v1/agents/${deploymentId}/generations/${generation}/hub-calls`)
+    expect(init).toMatchObject({
+      method: 'POST', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-Fleet-Hub-Callback': token },
+    })
+    expect(new Headers(init.headers).get('authorization')).toBeNull()
+    calls.push(JSON.parse(String(init.body)))
+    return Response.json(completion)
+  })
+  const transport = createHubModelTransport(descriptor, { generation, token })
+  const duringStep = transport.fetch(request, agent(), boundary)
+  const response = await duringStep(sdkRequest())
+  expect(response.headers.get('content-type')).toBe('text/event-stream')
+  const [data, end] = (await response.text()).trim().split('\n\n')
+  expect(end).toBe('data: [DONE]')
+  const frame = JSON.parse(data!.slice('data: '.length))
+  expect(frame).toMatchObject({
+    object: 'chat.completion.chunk', usage: completion.usage,
+    choices: [{ index: 0, finish_reason: 'tool_calls', delta: {
+      role: 'assistant', reasoning_content: 'fixture reason',
+      tool_calls: [{ id: 'call_fixture', index: 0, function: { name: 'fleet_research', arguments: '{}' } }],
+    } }],
+  })
+  await duringStep(sdkRequest())
+  await duringStep(sdkRequest('revised input'))
+  await transport.fetch(request, agent(), { ...boundary, lastStepStartSeq: 7 })(sdkRequest())
+  expect(calls[0]).toMatchObject({
+    request_id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+    native_run_id: nativeRun, invocation: { model: descriptor.model, stream: false },
+  })
+  expect(calls[0]?.invocation).not.toHaveProperty('stream_options')
+  expect(calls[0]).toEqual(calls[1])
+  expect(new Set(calls.map(call => call.request_id)).size).toBe(3)
+})
+
+it('rejects unauthorized and changed identities before HTTP and reports a safe callback error', async () => {
+  const fetch = vi.fn(async () => Response.json({ secret: token }, { status: 403 }))
+  vi.stubGlobal('fetch', fetch)
+  const transport = createHubModelTransport(descriptor, { generation, token })
+  expect(() => createHubModelTransport({ ...descriptor, hubCallbackOrigin: 'https://unrelated@fleet.example.test' },
+    { generation, token })).toThrow()
+  expect(() => transport.fetch(request, agent({ ...admission, revision: 'e'.repeat(64) }), boundary)).toThrow()
+  expect(() => transport.fetch(request, agent({ ...admission, sessionId: 'ordinary' }), boundary)).toThrow()
+  expect(() => transport.fetch({ ...request, sessionId: nativeRun + 'other' }, agent(), boundary)).toThrow()
+  expect(() => transport.fetch(request, undefined, boundary)).toThrow()
+  expect(() => transport.fetch(request, agent(), { ...boundary, openTurnStartSeq: null })).toThrow()
+  const bound = transport.fetch(request, agent(), boundary)
+  await expect(bound(new Request('https://unrelated.example.test', { method: 'POST' }))).rejects.toThrow()
+  expect(fetch).not.toHaveBeenCalled()
+  const rejected = await bound(sdkRequest())
+  expect(rejected.status).toBe(403)
+  expect(await rejected.text()).not.toContain(token)
+})

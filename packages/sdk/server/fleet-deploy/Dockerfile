@@ -14,6 +14,7 @@ LABEL org.opencontainers.image.revision="${SOURCE_REVISION}"
 COPY agent-loop.mjs /app/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js
 COPY session.mjs /app/node_modules/@deepseek-ai/dsh-session/lib/index.js
 COPY sdk-server.mjs /app/node_modules/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js
+COPY llm-pi-ai.mjs /app/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js
 COPY session-verifier.cjs /app/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/worker.cjs
 COPY fleet/ /app/node_modules/@deepseek-ai/dsh-sdk-jsonrpc-server/src/fleet/
 

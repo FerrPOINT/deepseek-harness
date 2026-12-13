@@ -6,6 +6,7 @@ if [ "$#" != 1 ]; then
 fi
 root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 inputs=(packages/sdk/server packages/core/agent-loop packages/core/agent packages/core/session
+  packages/llm/llm-pi-ai
   packages/session/session-persistence-jsonl packages/typert/generator tsdown.config.ts tsconfig.base.json)
 git -C "$root" diff --quiet HEAD -- "${inputs[@]}"
 if [ -n "$(git -C "$root" ls-files --others --exclude-standard -- "${inputs[@]}")" ]; then
@@ -13,16 +14,18 @@ if [ -n "$(git -C "$root" ls-files --others --exclude-standard -- "${inputs[@]}"
   exit 2
 fi
 node "$root/node_modules/typescript/bin/tsc" -b "$root/packages/core/agent-loop" \
-  "$root/packages/sdk/server" "$root/packages/session/session-persistence-jsonl" "$root/packages/typert/generator"
+  "$root/packages/sdk/server" "$root/packages/session/session-persistence-jsonl" "$root/packages/typert/generator" \
+  "$root/packages/llm/llm-pi-ai"
 mkdir -- "$1"
 context="$(realpath -- "$1")"
 recipe="$root/packages/sdk/server/fleet-deploy"
 cp -- "$recipe/Dockerfile" "$recipe/package.json" "$recipe/package-lock.json" "$context/"
 cp -R -- "$root/packages/sdk/server/src/fleet" "$context/fleet"
 cp -- "$root/packages/sdk/server/lib/types/fleet/"{task-scope,workflow-tools,research-tool}.mjs "$context/fleet/"
-for package in agent-loop session sdk-server; do
+for package in agent-loop session sdk-server llm-pi-ai; do
   case "$package" in
     sdk-server) source="$root/packages/sdk/server" ;;
+    llm-pi-ai) source="$root/packages/llm/llm-pi-ai" ;;
     *) source="$root/packages/core/$package" ;;
   esac
   (

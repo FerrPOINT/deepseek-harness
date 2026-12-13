@@ -100,4 +100,12 @@ scope and registering the research tool. The Fleet session identity binds the
 tool to the original research run and its agent. Research deployments allow
 only that tool in the assigned run.
 
+For a signed AI Hub model, Fleet writes the approved callback origin into
+`hubCallbackOrigin` and selects the `fleet-hub` provider. Base mounts
+`/etc/dsh/hub-callback.json` with the credential for that generation.
+The worker publishes `signed_hub_callback` after registering the transport.
+Each request carries the native run ID and a stable request ID so Fleet can
+verify the accepted run and read the original result on retry. The pi-ai
+adapter reads the signed JSON result through its configured request transport.
+
 Failed runs include a safe diagnostic in `error.message` in the status response and terminal event. For model failures with a known code, `error.code` identifies the cause. Raw provider messages stay in the native session log.

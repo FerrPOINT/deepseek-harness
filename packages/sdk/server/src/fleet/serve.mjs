@@ -29,8 +29,10 @@ async function main(configPath) {
     && config.workflowEnvKeys.includes('TASKTRACKER_TOKEN') && config.workflowEnvKeys.includes('PROJECT_WORKFLOW_API_TOKEN')
   const workspaceCommand = await prepareWorkspaceCommand(config, env, workflowTools)
   const researchPolicySha256 = config.researchPolicySha256
+  const signedHubCallback = config.hubCallbackOrigin !== undefined
   const workerPatches = [...patches]
   if (workflowTools) workerPatches.push(fileURLToPath(new URL('./workflow-tools.patch.yml', import.meta.url)))
+  if (signedHubCallback) workerPatches.push(fileURLToPath(new URL('./hub-model.patch.yml', import.meta.url)))
   if (researchPolicySha256 !== undefined) {
     const required = ['FLEET_AGENT_ID', 'FLEET_CLI_PROTOCOL', 'PROJECT_WORKFLOW_NAMESPACE_ID',
       'PROJECT_WORKFLOW_URL', 'PROJECT_WORKFLOW_API_TOKEN', 'CICD_API_URL', 'CICD_API_TOKEN',
@@ -50,7 +52,9 @@ async function main(configPath) {
       '/usr/local/bin/fleet-control'].map(path => access(path, constants.X_OK)))
     workerPatches.push(fileURLToPath(new URL('./research-tool.patch.yml', import.meta.url)))
   }
-  const server = fleetHttpServer({ ...config, token, workflowProof, workflowTools, workspaceCommand, researchPolicySha256 }, {
+  const server = fleetHttpServer({
+    ...config, token, workflowProof, workflowTools, workspaceCommand, researchPolicySha256, signedHubCallback,
+  }, {
     request: (...args) => peer.request(...args),
   }, () => ready)
   const worker = spawn('dsh', ['--profile', 'sdk', ...workerPatches.flatMap(path => ['--patch', path])], {
@@ -93,6 +97,10 @@ async function main(configPath) {
     if (workflowTools && transport.workflowTools !== true) throw new Error('Worker did not register the Fleet Workflow tools')
     if (researchPolicySha256 !== undefined && transport.researchTools !== true) {
       throw new Error('Worker did not register the Fleet research tool')
+    }
+    if (signedHubCallback && (transport.signedHubModel?.provider !== provider
+      || transport.signedHubModel?.model !== model)) {
+      throw new Error('Worker did not register the Fleet signed model')
     }
     ready = true
     server.listen(port, '0.0.0.0')

@@ -68,6 +68,12 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    fleetHubModel: { readonly provider: string; readonly model: string }
+  }
+}
+
 interface SessionRecord {
   handle: AgentHandle
   /** Latest live failure not superseded by a subsequently committed terminal. */
@@ -640,6 +646,7 @@ export class HarnessSdkJsonRpcServer {
           kind: 'ready',
           workflowTools: tools?.get('task_tracker') !== undefined && tools.get('project_workflow') !== undefined,
           researchTools: tools?.get('fleet_research') !== undefined,
+          signedHubModel: this.ctx.get('fleetHubModel'),
         }
       }
       case 'fleet/run/submit':
