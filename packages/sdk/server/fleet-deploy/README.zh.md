@@ -68,6 +68,8 @@ Developer 的部署代包含 Fleet 工作区命令策略及其 SHA-256 摘要。
 
 在活动的 Developer 运行中，用 `forge_workspace` 读取分配的工作区和配置方案、推送确切的提交、读取远端候选、准备该份源码、运行已发布的检查并关联其 PR（Pull Request）。每次调用都会读取当前 Tracker 任务分配并核对 Forge 会话。如果准备或检查的结果未知，用原 Forge 操作 UUID 查询。用 Shell 编辑和提交本地文件。
 
+在活动的 Reviewer 运行中，用 `forge_review` 列出任务关联的 PR，并读取每个 PR 的评审上下文。读取补丁、源码、检查凭据及发表评论时使用确切的 base 和 head SHA。根据 `next_offset` 继续读取，直到取得完整补丁。用原操作 UUID 查询已保存的评论。
+
 研究角色的部署代包含 Fleet 研究策略及其 SHA-256 摘要。确认已配置的访问范围并注册研究工具后，部署声明支持后台运行。Fleet 会话身份将工具绑定到原始研究运行及其 agent。研究角色的部署只允许在其分配的运行中使用该工具。
 
 对于使用签名回调的 AI（人工智能）Hub 模型，Fleet 将已批准的回调来源写入 `hubCallbackOrigin`，并选择 `fleet-hub` 提供方。Base 挂载 `/etc/dsh/hub-callback.json`，其中包含该部署代的凭据。工作进程注册传输后公布 `signed_hub_callback` 能力。每次请求都携带原生运行 ID 和稳定的请求 ID，使 Fleet 能验证已接收的运行，并在重试时读取原始结果。pi-ai 适配器使用其配置的请求传输读取已签名的 JSON 结果。

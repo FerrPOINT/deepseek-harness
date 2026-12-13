@@ -7,6 +7,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { ToolActivationContext, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { executeForgeReview, reviewActions } from './forge-review.mjs'
 import { executeForgeWorkspace, forgeActions } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 import { fleetRunAdmission, fleetTaskScope } from './task-scope.mjs'
@@ -173,6 +174,35 @@ export function apply(ctx: Context) {
         return executeForgeWorkspace(args, scope, currentContext(current.output, scope), forgeToken, exec.signal, execute)
       },
     }), { when: ({ agent }) => scopeFor(agent, FLEET_AGENT_ID)?.tracker.forge_session_id !== undefined })
+    ctx.tools.register(defineTool({
+      name: 'forge_review',
+      description: 'Read linked pull requests and exact source and CI evidence for the current Reviewer assignment. Publish or read review comments.',
+      parameters: {
+        action: { type: 'string', required: true, enum: reviewActions },
+        repository_id: { type: 'string', description: 'Forge repository UUID returned by pull_requests.' },
+        number: { type: 'integer', description: 'Pull request number returned by pull_requests.' },
+        base_sha: { type: 'string', description: 'Exact base SHA returned by context.' },
+        head_sha: { type: 'string', description: 'Exact head SHA returned by context.' },
+        commit: { type: 'string', description: 'Exact commit from context for tree or blob.' },
+        path: { type: 'string', description: 'Exact repository path, required for blob and optional for tree or patch.' },
+        offset: { type: 'integer', description: 'Next byte offset for patch, or item offset for checks, comments, or tree.' },
+        document: { type: 'string', description: 'Forge comment JSON with original operation_id, base_sha, head_sha, body, severity, and anchor.' },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID to read a saved comment.' },
+      },
+      output,
+      timeoutMs: 120000,
+      async execute(args, exec) {
+        const scope = requireScope(exec)
+        const current = await readContext(scope, exec.signal)
+        if (current.exit_code !== 0) return current
+        const cli = (options: string[], input?: string) => execute(
+          ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, input, exec.signal)
+        return executeForgeReview(args, scope, currentContext(current.output, scope), cli, redact)
+      },
+    }), { when: ({ agent }) => {
+      const scope = scopeFor(agent, FLEET_AGENT_ID)
+      return scope !== undefined && scope.tracker.forge_session_id === undefined
+    } })
   }
 
   async function uploadArtifact(scope: FleetTaskScope, fileName: string | undefined, content: string | undefined, signal: AbortSignal) {

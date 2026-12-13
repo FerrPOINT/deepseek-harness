@@ -21,7 +21,7 @@ context="$(realpath -- "$1")"
 recipe="$root/packages/sdk/server/fleet-deploy"
 cp -- "$recipe/Dockerfile" "$recipe/package.json" "$recipe/package-lock.json" "$context/"
 cp -R -- "$root/packages/sdk/server/src/fleet" "$context/fleet"
-cp -- "$root/packages/sdk/server/lib/types/fleet/"{task-scope,workflow-tools,forge-workspace,research-tool}.mjs "$context/fleet/"
+cp -- "$root/packages/sdk/server/lib/types/fleet/"{task-scope,workflow-tools,forge-workspace,forge-review,research-tool}.mjs "$context/fleet/"
 for package in agent-loop session sdk-server llm-pi-ai; do
   case "$package" in
     sdk-server) source="$root/packages/sdk/server" ;;

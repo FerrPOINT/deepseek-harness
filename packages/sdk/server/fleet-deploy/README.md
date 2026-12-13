@@ -104,6 +104,8 @@ The Developer generation includes Fleet's workspace command policy and its SHA-2
 
 In the active Developer run, use `forge_workspace` to read the assigned workspace and profile, push an exact commit, read the remote candidate, prepare that source, run published checks, and link its pull request. The tool reads the current Tracker assignment and verifies the Forge session for each call. Use the original Forge operation UUID to read an uncertain prepare or check. Use the shell to edit and commit local files.
 
+In the active Reviewer run, use `forge_review` to list the task's pull requests and read each PR's review context. Use the exact base and head SHAs for patches, source, check receipts, and comments. Follow `next_offset` to read each patch completely. Read a saved comment by its original operation UUID.
+
 The research generation includes Fleet's research policy and its SHA-256
 digest. It advertises background run support after confirming the installed
 scope and registering the research tool. The Fleet session identity binds the
