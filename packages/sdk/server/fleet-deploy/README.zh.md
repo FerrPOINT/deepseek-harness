@@ -60,6 +60,8 @@ Fleet 在经过认证的运行请求中提交 Tracker 任务分配和 Workflow �
 
 处理技术任务时，`task_tracker` 在启动阶段或提交带类型的结果提案前读取 Tracker 当前的生命周期状态。工具根据原生运行核对任务分配及绑定，并从读回结果取得写入所需的 fence。PM 保留 Draft 阶段的启动与完成命令。`project_workflow` 提交阶段报告前会核对同一任务分配。
 
+PM 提交完成后的结果不确定时，用 `task_tracker` 的 `completion_operation` 和原操作键查询。用 `read_completion` 核对已保存的结果。即使 Tracker 已推进阶段，两种查询也会核对凭据属于发起请求的任务和执行。
+
 提交技术任务结果前，调用 `task_tracker` 的 `upload_artifact`，提供 `file_name` 和报告全文。将返回的 `artifact.receipt` 写入带类型的结果。工作进程核对任务分配和校验和，然后删除临时上传文件。
 
 用 `previous_result` 读取当前任务分配中已接受的前序结果。将结果里的附件引用与 SHA-256 提供给 `read_artifact`，读取经过校验的 UTF-8 报告。Architect 用 `save_decomposition` 保存计划，再用 `decomposition_revision` 读取已保存的修订版本。如果保存结果未知，重试前先用原操作键调用 `decomposition_operation` 查询。

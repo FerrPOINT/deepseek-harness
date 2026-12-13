@@ -317,6 +317,25 @@ export function apply(ctx: Context) {
     return readResult(scope, currentContext(current.output, scope).previous_result_id, signal)
   }
 
+  async function readCompletion(scope: FleetTaskScope, operationKey: string | undefined, signal: AbortSignal) {
+    const task = ['--task', scope.tracker.task_id]
+    const args = operationKey === undefined ? ['read', ...task] : ['operation', ...task, `--key=${operationKey}`]
+    const saved = await execute([trackerProgram, 'sdlc', 'pm', 'completion', ...args], trackerEnv, undefined, signal)
+    if (saved.exit_code !== 0) return saved
+    const response = object(saved.output)
+    const receipt = operationKey === undefined ? response.current : response.result
+    if (receipt === null && operationKey === undefined) return saved
+    const receiptFence = isObject(receipt) && receipt.fence
+    if (!isObject(receipt) || receipt.interaction_protocol !== 'configured-cli-v1'
+      || receipt.task_id !== scope.tracker.task_id || receipt.root_task_id !== scope.tracker.task_id
+      || receipt.project_id !== scope.tracker.project_id || receipt.tracker_instance_id !== scope.tracker.tracker_instance_id
+      || !isObject(receiptFence) || Object.entries(fence(scope)).some(([key, value]) => receiptFence[key] !== value)
+      || (operationKey !== undefined && (response.idempotency_key !== operationKey || receipt.idempotency_key !== operationKey))) {
+      throw new Error('Tracker PM completion does not match the assigned execution')
+    }
+    return saved
+  }
+
   async function reviewedCandidate(scope: FleetTaskScope, reviewerId: unknown, signal: AbortSignal) {
     const review = await readResult(scope, reviewerId, signal)
     if (review.exit_code !== 0) return { failure: review }
@@ -404,11 +423,12 @@ export function apply(ctx: Context) {
     description: 'Read or update the Tracker task assigned to this run. Tracker checks assignment and owner permissions.',
     parameters: {
       action: { type: 'string', required: true,
-        enum: [...reads.keys(), ...writes.keys(), 'confirmation', 'upload_artifact', 'previous_result', 'read_artifact',
+        enum: [...reads.keys(), ...writes.keys(), 'confirmation', 'read_completion', 'completion_operation',
+          'upload_artifact', 'previous_result', 'read_artifact',
           'read_decomposition', 'save_decomposition', 'decomposition_operation', 'decomposition_revision'] },
       document: { type: 'string', description: 'JSON CLI request with its operation key. Start uses the current assignment fence. Use complete for PM and propose_result for a technical result.' },
       revision: { type: 'integer', description: 'Exact requirements or decomposition revision to read.' },
-      operation_key: { type: 'string', description: 'Original save key for decomposition_operation.' },
+      operation_key: { type: 'string', description: 'Original key for completion_operation or decomposition_operation.' },
       artifact_reference: { type: 'string', description: 'Tracker attachment reference from the accepted result or the upload receipt.' },
       artifact_sha256: { type: 'string', description: 'SHA-256 from the same Tracker attachment receipt.' },
       file_name: { type: 'string', description: 'File name for upload_artifact, such as analysis.md.' },
@@ -422,6 +442,11 @@ export function apply(ctx: Context) {
       if (args.action === 'previous_result') return previousResult(scope, exec.signal)
       if (args.action === 'read_artifact') return readArtifact(scope, args.artifact_reference, args.artifact_sha256, exec.signal)
       if (args.action === 'save_decomposition') return saveDecomposition(scope, args.document, exec.signal)
+      if (args.action === 'read_completion') return readCompletion(scope, undefined, exec.signal)
+      if (args.action === 'completion_operation') {
+        if (!args.operation_key?.trim()) throw new Error('Use the original PM completion key')
+        return readCompletion(scope, args.operation_key, exec.signal)
+      }
       const task = ['--task', scope.tracker.task_id]
       if (args.action === 'read_decomposition') {
         return execute([trackerProgram, 'decomposition', 'read', ...task], trackerEnv, undefined, exec.signal)

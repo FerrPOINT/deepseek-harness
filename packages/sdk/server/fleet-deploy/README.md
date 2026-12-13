@@ -93,6 +93,8 @@ identity. Shell tools retain the normal credential filtering.
 
 For technical work, `task_tracker` reads the current Tracker lifecycle before starting the stage or proposing a typed result. It checks the assignment and binding against the native run and takes the fence from that readback. The PM retains its Draft start and completion commands. `project_workflow` checks the same assignment before submitting a phase report.
 
+For PM completion, use `task_tracker` and `completion_operation` with the original operation key after an uncertain submission. Use `read_completion` to verify the retained result. Both reads check that the receipt belongs to the task and execution that requested it, including after Tracker advances the stage.
+
 In a technical assignment, call `task_tracker` with `upload_artifact`,
 `file_name`, and the complete text of the report before proposing the result.
 Use the returned `artifact.receipt` in the typed result. The worker checks the

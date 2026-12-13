@@ -309,4 +309,31 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
       '--operation-id', repository, '--expected-version', '12', '--recipe', 'publication', '--commit', 'a'.repeat(40)],
     env: { CICD_API_TOKEN: forgeToken },
   }))
+
+  const completion = {
+    interaction_protocol: 'configured-cli-v1', task_id: scope.tracker.task_id, root_task_id: scope.tracker.task_id,
+    project_id: scope.tracker.project_id, tracker_instance_id: scope.tracker.tracker_instance_id,
+    idempotency_key: 'pm-finish', stage: 'Backlog', status: 'Ready',
+    fence: { assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id,
+      agent_id: agentId, assignment_version: 7 },
+  }
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ action: 'completion_operation' }, run(true))).rejects.toThrow('original PM completion key')
+  expect(spawn).not.toHaveBeenCalled()
+  const original = { idempotency_key: completion.idempotency_key, result: completion }
+  text.mockReturnValueOnce({ text: JSON.stringify(original), lossy: false })
+  await expect(tracker.tool.execute({ action: 'completion_operation', operation_key: completion.idempotency_key }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(original) })
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    argv: ['/usr/local/bin/task-tracker', 'sdlc', 'pm', 'completion', 'operation', '--task', scope.tracker.task_id, '--key=pm-finish'],
+    env: { TASKTRACKER_TOKEN: trackerToken },
+  }))
+
+  const savedCompletion = { current: completion }
+  text.mockReturnValueOnce({ text: JSON.stringify(savedCompletion), lossy: false })
+  await expect(tracker.tool.execute({ action: 'read_completion' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(savedCompletion) })
+  const foreignCompletion = { ...completion, fence: { ...completion.fence, assignment_version: 6 } }
+  text.mockReturnValueOnce({ text: JSON.stringify({ current: foreignCompletion }), lossy: false })
+  await expect(tracker.tool.execute({ action: 'read_completion' }, run(true))).rejects.toThrow('assigned execution')
 })
