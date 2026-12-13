@@ -15,6 +15,11 @@ commands with networking disabled. Record the
 source revision and digest of the CLI artifact in the DSH build receipt.
 [Base Fleet CLI build](https://github.com/FerrPOINT/services-base/blob/main/deploy/FLEET_HERMES.md)
 
+Supply the accepted Linux AMD64 Base runtime by digest as
+`workspace-operator-runtime`. The DSH image copies the installed workspace
+operator and verifies its executable in the target image. Record the runtime
+digest in the same build receipt.
+
 The staged SDK, session bundle and JSONL verifier use the same event catalog
 from the build commit. Before a Fleet custody transfer from the original PDLC-31
 image, inspect its retained Session artifacts for the earlier experimental Fleet
@@ -24,6 +29,7 @@ interaction records. Require a reviewed conversion if such records exist.
 packages/sdk/server/fleet-deploy/stage-image.sh /absolute/path/fleet-dsh-context
 context=/absolute/path/fleet-dsh-context
 docker buildx build --build-context fleet-cli-source=/absolute/path/fleet-cli-validated \
+  --build-context "workspace-operator-runtime=docker-image://${PDLC_WORKSPACE_OPERATOR_RUNTIME:?}" \
   --build-arg SOURCE_REVISION="$(cat "$context/source-revision")" \
   --tag fleet-dsh:qualified "$context"
 ~~~
@@ -76,5 +82,11 @@ request. They stay with the native session across acceptance lookup and
 restart. In an assigned run, the `task_tracker` and `project_workflow` tools
 invoke the installed CLI with that run's task and its configured service
 identity. Shell tools retain the normal credential filtering.
+
+The Developer generation includes Fleet's read-only workspace command policy
+and its SHA-256 digest. The transport exposes the workspace operation only when
+the policy digest and installed tools are verified. The operation requires the
+generation's bearer token and `X-DSH-Deployment-Revision`. Git and Forge commands
+run through the same bounded policy used by Fleet's managed Hermes runtime.
 
 Failed runs include a safe diagnostic in `error.message` in the status response and terminal event. For model failures with a known code, `error.code` identifies the cause. Raw provider messages stay in the native session log.

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { fleetHttpServer } from './http.mjs'
 import { workflowEnvironmentProof } from './workflow-env.mjs'
+import { prepareWorkspaceCommand } from './workspace-command.mjs'
 
 async function main(configPath) {
   const config = JSON.parse(await readFile(configPath, 'utf8'))
@@ -24,10 +25,11 @@ async function main(configPath) {
   const workflowTools = workflowProof !== undefined
     && env.FLEET_AGENT_ID === config.deploymentId && env.FLEET_CLI_PROTOCOL === 'configured-cli-v1'
     && config.workflowEnvKeys.includes('TASKTRACKER_TOKEN') && config.workflowEnvKeys.includes('PROJECT_WORKFLOW_API_TOKEN')
+  const workspaceCommand = await prepareWorkspaceCommand(config, env, workflowTools)
   const workerPatches = workflowTools
     ? [...patches, fileURLToPath(new URL('./workflow-tools.patch.yml', import.meta.url))]
     : patches
-  const server = fleetHttpServer({ ...config, token, workflowProof, workflowTools }, {
+  const server = fleetHttpServer({ ...config, token, workflowProof, workflowTools, workspaceCommand }, {
     request: (...args) => peer.request(...args),
   }, () => ready)
   const worker = spawn('dsh', ['--profile', 'sdk', ...workerPatches.flatMap(path => ['--patch', path])], {
