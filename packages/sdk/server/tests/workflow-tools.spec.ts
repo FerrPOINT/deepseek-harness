@@ -55,6 +55,8 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   }) as unknown as ToolRunContext
   await expect(tracker.tool.execute({ action: 'context' }, run(false))).rejects.toThrow('No Fleet task assignment')
   expect(spawn).not.toHaveBeenCalled()
+  const pmContext = { stage: 'Draft', assignment: { ...scope.tracker, version: 7 } }
+  text.mockReturnValueOnce({ text: JSON.stringify(pmContext), lossy: false })
   await tracker.tool.execute({ action: 'start', document: '{"idempotency_key":"start","fence":{"agent_id":"other"}}' }, run(true))
   const start = spawn.mock.lastCall as unknown as [{
     argv: string[]
@@ -77,11 +79,64 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   }), lossy: false })
   await expect(workflow.tool.execute({ report: '{}', operation_key: 'step', expected_version: 1 }, run(true)))
     .rejects.toThrow('Tracker assignment changed')
-  expect(spawn).toHaveBeenCalledTimes(2)
+  expect(spawn).toHaveBeenCalledTimes(3)
   text.mockReturnValueOnce({ text: workflowToken, lossy: false })
   await expect(workflow.tool.execute({}, run(true))).resolves.toEqual({ exit_code: 0, output: '[credential]' })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/project-workflow', '--json', 'step', '--task=MARKET-3'],
     env: { PROJECT_WORKFLOW_API_TOKEN: workflowToken, PROJECT_WORKFLOW_MODE: 'platform' },
   }))
+
+  const leaseId = '77777777-7777-4777-8777-777777777777'
+  const current = { stage: 'Analysis', assignment: { ...scope.tracker, version: 7 } }
+  const delivery = {
+    receipt: {
+      task: { task_id: scope.tracker.task_id },
+      assignment: { ...scope.tracker, fencing_token: 7, lease_id: leaseId },
+      lease: { lease_id: leaseId, version: 3, holder_subject: scope.tracker.machine_subject },
+    },
+  }
+  spawn.mockClear()
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
+  await tracker.tool.execute({ action: 'start', document: '{"idempotency_key":"analysis-start"}' }, run(true))
+  expect(spawn).toHaveBeenCalledTimes(3)
+  expect(spawn).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    argv: ['/usr/local/bin/task-tracker', 'sdlc', 'lifecycle', '--task', scope.tracker.task_id],
+    env: { TASKTRACKER_TOKEN: trackerToken },
+  }))
+  const technicalStart = spawn.mock.lastCall as unknown as typeof start
+  expect(JSON.parse(technicalStart[0].stdio.stdin.data)).toEqual({
+    idempotency_key: 'analysis-start',
+    fence: {
+      kind: 'delivery', assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id,
+      fencing_token: 7, lease_id: leaseId, expected_lease_version: 3,
+    },
+  })
+
+  const proposal = {
+    idempotency_key: 'analysis-result',
+    workflow_receipt: { reference: 'workflow-result', sha256: 'a'.repeat(64) },
+    result: { role: 'analyst', analysis: { reference: 'analysis.md', sha256: 'b'.repeat(64) } },
+  }
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
+  await tracker.tool.execute({ action: 'propose_result', document: JSON.stringify(proposal) }, run(true))
+  const proposed = spawn.mock.lastCall as unknown as typeof start
+  expect(proposed[0].argv).toEqual(['/usr/local/bin/task-tracker', 'sdlc', 'result', 'propose',
+    '--task', scope.tracker.task_id, '--from-file', '-'])
+  expect(JSON.parse(proposed[0].stdio.stdin.data)).toEqual({
+    ...proposal, fence: {
+      assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id,
+      fencing_token: 7, lease_id: leaseId, expected_lease_version: 3,
+    },
+  })
+
+  delivery.receipt.assignment.fencing_token = 8
+  spawn.mockClear()
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
+  await expect(tracker.tool.execute({ action: 'start', document: '{"idempotency_key":"stale-start"}' }, run(true)))
+    .rejects.toThrow('The current Tracker delivery assignment or binding changed')
+  expect(spawn).toHaveBeenCalledTimes(2)
 })

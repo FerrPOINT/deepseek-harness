@@ -14,12 +14,12 @@ const workflowProgram = '/usr/local/bin/project-workflow'
 const maxBytes = 128 * 1024
 const reads = new Map([
   ['context', ['context']], ['input', ['input']], ['questions', ['questions']],
-  ['requirements', ['requirements']], ['discussion', ['discussion', 'read']],
+  ['requirements', ['requirements']], ['discussion', ['discussion', 'read']], ['lifecycle', ['lifecycle']],
 ])
 const writes = new Map([
   ['start', ['stage', 'start']], ['publish_question', ['question', 'publish']],
   ['publish_requirements', ['revision', 'publish']], ['comment', ['discussion', 'publish']],
-  ['complete', ['pm', 'completion', 'submit']],
+  ['complete', ['pm', 'completion', 'submit']], ['propose_result', ['result', 'propose']],
 ])
 
 function scopeFor(agent: Agent | undefined, concreteAgent: string) {
@@ -48,8 +48,14 @@ function fence(scope: FleetTaskScope) {
   return { assignment_id, execution_id, agent_id, assignment_version }
 }
 
-function positiveInteger(value: number | undefined): value is number {
-  return value !== undefined && Number.isSafeInteger(value) && value > 0
+function positiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function matchesAssignment(value: unknown, scope: FleetTaskScope, version: 'version' | 'fencing_token') {
+  return isObject(value) && value.assignment_id === scope.tracker.assignment_id
+    && value.execution_id === scope.tracker.execution_id && value.agent_id === scope.tracker.agent_id
+    && value.machine_subject === scope.tracker.machine_subject && value[version] === scope.tracker.assignment_version
 }
 
 function resultText(_: unknown, result: { exit_code: number; output: string }) {
@@ -105,7 +111,7 @@ export function apply(ctx: Context) {
     parameters: {
       action: { type: 'string', required: true,
         enum: [...reads.keys(), ...writes.keys(), 'confirmation'] },
-      document: { type: 'string', description: 'JSON CLI request for a write, with its operation key. The assignment fence is supplied by the tool.' },
+      document: { type: 'string', description: 'JSON CLI request with its operation key. Start uses the current assignment fence. Use complete for PM and propose_result for a technical result.' },
       revision: { type: 'integer', description: 'Requirements revision to use for confirmation read.' },
     },
     output,
@@ -122,7 +128,40 @@ export function apply(ctx: Context) {
       const write = writes.get(args.action)
       if (!write || typeof args.document !== 'string') throw new Error('An exact Tracker write document is required')
       const body = object(args.document)
-      body.fence = args.action === 'start' ? { kind: 'pm', ...fence(scope) } : fence(scope)
+      if (args.action === 'start' || args.action === 'propose_result') {
+        const current = await execute([trackerProgram, 'sdlc', 'context', ...task], trackerEnv, undefined, exec.signal)
+        if (current.exit_code !== 0) return current
+        const context = object(current.output)
+        if (typeof context.stage !== 'string' || !matchesAssignment(context.assignment, scope, 'version')) {
+          throw new Error('The current Tracker assignment changed')
+        }
+        if (context.stage === 'Draft') {
+          if (args.action === 'propose_result') throw new Error('A PM run must use complete')
+          body.fence = { kind: 'pm', ...fence(scope) }
+        } else {
+          const currentLifecycle = await execute([trackerProgram, 'sdlc', 'lifecycle', ...task], trackerEnv, undefined, exec.signal)
+          if (currentLifecycle.exit_code !== 0) return currentLifecycle
+          const receipt = object(currentLifecycle.output).receipt
+          if (!isObject(receipt)) throw new Error('Tracker returned no current delivery receipt')
+          const { assignment, lease } = receipt
+          if (!isObject(assignment) || !matchesAssignment(assignment, scope, 'fencing_token')
+            || assignment.task_id !== scope.tracker.task_id
+            || !isObject(lease) || typeof assignment.lease_id !== 'string' || assignment.lease_id !== lease.lease_id
+            || lease.holder_subject !== scope.tracker.machine_subject || !positiveInteger(lease.version)) {
+            throw new Error('The current Tracker delivery assignment or binding changed')
+          }
+          body.fence = {
+            ...(args.action === 'start' ? { kind: 'delivery' } : {}),
+            assignment_id: scope.tracker.assignment_id,
+            execution_id: scope.tracker.execution_id,
+            fencing_token: scope.tracker.assignment_version,
+            lease_id: assignment.lease_id,
+            expected_lease_version: lease.version,
+          }
+        }
+      } else {
+        body.fence = fence(scope)
+      }
       if (args.action === 'complete') body.interaction_protocol = 'configured-cli-v1'
       return execute([trackerProgram, 'sdlc', ...write, ...task, '--from-file', '-'],
         trackerEnv, JSON.stringify(body), exec.signal)
@@ -151,10 +190,7 @@ export function apply(ctx: Context) {
         const current = await execute([trackerProgram, 'sdlc', 'context', '--task', scope.tracker.task_id],
           trackerEnv, undefined, exec.signal)
         if (current.exit_code !== 0) return current
-        const assignment = object(current.output).assignment
-        if (!isObject(assignment) || assignment.assignment_id !== scope.tracker.assignment_id
-          || assignment.execution_id !== scope.tracker.execution_id || assignment.agent_id !== scope.tracker.agent_id
-          || assignment.version !== scope.tracker.assignment_version || assignment.machine_subject !== scope.tracker.machine_subject) {
+        if (!matchesAssignment(object(current.output).assignment, scope, 'version')) {
           throw new Error('The current Tracker assignment changed')
         }
         options.push('--report', '-', `--operation-key=${args.operation_key}`, `--expected-version=${args.expected_version}`)

@@ -88,6 +88,8 @@ restart. In an assigned run, the `task_tracker` and `project_workflow` tools
 invoke the installed CLI with that run's task and its configured service
 identity. Shell tools retain the normal credential filtering.
 
+For technical work, `task_tracker` reads the current Tracker lifecycle before starting the stage or proposing a typed result. It checks the assignment and binding against the native run and takes the fence from that readback. The PM retains its Draft start and completion commands. `project_workflow` checks the same assignment before submitting a phase report.
+
 The Developer generation includes Fleet's read-only workspace command policy
 and its SHA-256 digest. The transport exposes the workspace operation only when
 the policy digest and installed tools are verified. The operation requires the
