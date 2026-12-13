@@ -72,6 +72,8 @@ Developer 的部署代包含 Fleet 工作区命令策略及其 SHA-256 摘要。
 
 在活动的 Tester 运行中，先调用 `forge_review` 的 `candidate` 操作。DSH 从已接受的 Reviewer 结果追溯到原始 Developer 结果，并按该结果中的 PR 和 head SHA 核对 Forge 证据。从候选的检查结果页读取流水线，再从该流水线的作业读取产物元数据。Tester 对 Forge 评审证据仅有读取权限。
 
+在活动的 DevOps 运行中，用 `forge_delivery` 读取已接受的结果、已发布的 Wiki 计划和分配的 Forge 工作区。提交前，DSH 核对已合并的 PR、原始构建发布、不可变提交、已发布的交付配方和活动的 DevOps 会话。用原 Forge 操作 UUID 查询或协调凭据。用 `environments` 查找目标，在目标环境验证已运行的候选版本后报告交付结果。
+
 研究角色的部署代包含 Fleet 研究策略及其 SHA-256 摘要。确认已配置的访问范围并注册研究工具后，部署声明支持后台运行。Fleet 会话身份将工具绑定到原始研究运行及其 agent。研究角色的部署只允许在其分配的运行中使用该工具。
 
 对于使用签名回调的 AI（人工智能）Hub 模型，Fleet 将已批准的回调来源写入 `hubCallbackOrigin`，并选择 `fleet-hub` 提供方。Base 挂载 `/etc/dsh/hub-callback.json`，其中包含该部署代的凭据。工作进程注册传输后公布 `signed_hub_callback` 能力。每次请求都携带原生运行 ID 和稳定的请求 ID，使 Fleet 能验证已接收的运行，并在重试时读取原始结果。pi-ai 适配器使用其配置的请求传输读取已签名的 JSON 结果。
