@@ -20,6 +20,10 @@ Supply the accepted Linux AMD64 Base runtime by digest as
 operator and verifies its executable in the target image. Record the runtime
 digest in the same build receipt.
 
+Supply the accepted Fleet packaging image by digest as `research-cli-source`.
+It provides the Fleet CLI used to read and save findings. Record this digest
+with the other image inputs.
+
 The staged SDK, session bundle and JSONL verifier use the same event catalog
 from the build commit. Before a Fleet custody transfer from the original PDLC-31
 image, inspect its retained Session artifacts for the earlier experimental Fleet
@@ -30,6 +34,7 @@ packages/sdk/server/fleet-deploy/stage-image.sh /absolute/path/fleet-dsh-context
 context=/absolute/path/fleet-dsh-context
 docker buildx build --build-context fleet-cli-source=/absolute/path/fleet-cli-validated \
   --build-context "workspace-operator-runtime=docker-image://${PDLC_WORKSPACE_OPERATOR_RUNTIME:?}" \
+  --build-context "research-cli-source=docker-image://${PDLC_RESEARCH_CLI_SOURCE:?}" \
   --build-arg SOURCE_REVISION="$(cat "$context/source-revision")" \
   --tag fleet-dsh:qualified "$context"
 ~~~
@@ -88,5 +93,11 @@ and its SHA-256 digest. The transport exposes the workspace operation only when
 the policy digest and installed tools are verified. The operation requires the
 generation's bearer token and `X-DSH-Deployment-Revision`. Git and Forge commands
 run through the same bounded policy used by Fleet's managed Hermes runtime.
+
+The research generation includes Fleet's research policy and its SHA-256
+digest. It advertises background run support after confirming the installed
+scope and registering the research tool. The Fleet session identity binds the
+tool to the original research run and its agent. Research deployments allow
+only that tool in the assigned run.
 
 Failed runs include a safe diagnostic in `error.message` in the status response and terminal event. For model failures with a known code, `error.code` identifies the cause. Raw provider messages stay in the native session log.

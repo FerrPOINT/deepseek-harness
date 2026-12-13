@@ -23,6 +23,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=fleet-cli-source /usr/local/bin/task-tracker /usr/local/bin/cicd-cli /usr/local/bin/wiki /usr/local/bin/
 COPY --from=fleet-cli-source /opt/project-workflow /opt/project-workflow
 COPY --from=workspace-operator-runtime /opt/pdlc-workspace /opt/pdlc-workspace
+COPY --from=research-cli-source /usr/local/bin/fleet-control /usr/local/bin/fleet-control
+RUN ln -s /opt/project-workflow/bin/project-workflow /usr/local/bin/project-workflow
 
 ENV PATH="/app/node_modules/.bin:/opt/project-workflow/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -33,6 +35,7 @@ RUN --network=none task-tracker --help >/dev/null \
     && cicd-cli --help >/dev/null \
     && wiki --help >/dev/null \
     && project-workflow --help >/dev/null \
+    && fleet-control background findings --help >/dev/null \
     && test ! -w /opt/pdlc-workspace/bin/pdlc-dev-workspace-operator \
     && /opt/pdlc-workspace/bin/pdlc-dev-workspace-operator --help >/dev/null \
     && jq -ne '{role:"project_manager"} | .role == "project_manager"' >/dev/null \

@@ -639,6 +639,7 @@ export class HarnessSdkJsonRpcServer {
         return {
           kind: 'ready',
           workflowTools: tools?.get('task_tracker') !== undefined && tools.get('project_workflow') !== undefined,
+          researchTools: tools?.get('fleet_research') !== undefined,
         }
       }
       case 'fleet/run/submit':

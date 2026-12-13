@@ -7,7 +7,7 @@ import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { LLM_FAILURE_CODES, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import { fleetInteractionRecord, type FleetInteraction, type FleetInteractionRecord } from './fleet-interactions.ts'
-import { fleetRunAdmission, fleetTaskScope, type FleetTaskScope } from './fleet/task-scope.mjs'
+import { fleetResearchRun, fleetRunAdmission, fleetTaskScope, type FleetTaskScope } from './fleet/task-scope.mjs'
 
 const prefix = 'fleet-run-'
 
@@ -66,6 +66,9 @@ export function fleetRunParams(params: Record<string, unknown> | undefined): Fle
     throw new TypeError('Invalid Fleet request identity or input')
   }
   const taskScope = fleetTaskScope(params.workflow_task, params.tracker_task, deploymentId)
+  if (fleetResearchRun(sessionId, deploymentId) !== undefined && taskScope !== undefined) {
+    throw new TypeError('Fleet research sessions cannot carry Tracker task scope')
+  }
   return { key, input, sessionId, deploymentId, revision, requestHash, ...(taskScope === undefined ? {} : { taskScope }) }
 }
 
