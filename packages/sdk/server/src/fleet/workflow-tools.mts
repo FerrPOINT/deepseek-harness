@@ -176,9 +176,10 @@ export function apply(ctx: Context) {
     }), { when: ({ agent }) => scopeFor(agent, FLEET_AGENT_ID)?.tracker.forge_session_id !== undefined })
     ctx.tools.register(defineTool({
       name: 'forge_review',
-      description: 'Read linked pull requests and exact source and CI evidence for the current Reviewer assignment. Publish or read review comments.',
+      description: 'Read task-linked source and CI evidence for Reviewer or Tester. Only Reviewer can publish Forge review comments.',
       parameters: {
-        action: { type: 'string', required: true, enum: reviewActions },
+        action: { type: 'string', required: true, enum: reviewActions,
+          description: 'Tester uses candidate first to read the accepted Reviewer and Developer results.' },
         repository_id: { type: 'string', description: 'Forge repository UUID returned by pull_requests.' },
         number: { type: 'integer', description: 'Pull request number returned by pull_requests.' },
         base_sha: { type: 'string', description: 'Exact base SHA returned by context.' },
@@ -188,6 +189,8 @@ export function apply(ctx: Context) {
         offset: { type: 'integer', description: 'Next byte offset for patch, or item offset for checks, comments, or tree.' },
         document: { type: 'string', description: 'Forge comment JSON with original operation_id, base_sha, head_sha, body, severity, and anchor.' },
         operation_id: { type: 'string', description: 'Original Forge operation UUID to read a saved comment.' },
+        pipeline_id: { type: 'string', description: 'Pipeline UUID from checks for the same commit and page offset.' },
+        job_id: { type: 'string', description: 'Job UUID returned by pipeline for artifact evidence.' },
       },
       output,
       timeoutMs: 120000,
@@ -197,7 +200,13 @@ export function apply(ctx: Context) {
         if (current.exit_code !== 0) return current
         const cli = (options: string[], input?: string) => execute(
           ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, input, exec.signal)
-        return executeForgeReview(args, scope, currentContext(current.output, scope), cli, redact)
+        const context = currentContext(current.output, scope)
+        if (context.stage === 'Testing' && context.status === 'InProgress' && !scope.tracker.forge_session_id) {
+          const input = await testingCandidate(scope, context, exec.signal)
+          if ('failure' in input) return input.failure
+          return executeForgeReview(args, scope, context, cli, redact, input)
+        }
+        return executeForgeReview(args, scope, context, cli, redact)
       },
     }), { when: ({ agent }) => {
       const scope = scopeFor(agent, FLEET_AGENT_ID)
@@ -230,10 +239,7 @@ export function apply(ctx: Context) {
     })
   }
 
-  async function previousResult(scope: FleetTaskScope, signal: AbortSignal) {
-    const current = await readContext(scope, signal)
-    if (current.exit_code !== 0) return current
-    const result = currentContext(current.output, scope).previous_result_id
+  async function readResult(scope: FleetTaskScope, result: unknown, signal: AbortSignal) {
     if (typeof result !== 'string' || !uuidPattern.test(result)) throw new Error('No accepted predecessor result for this assignment')
     const saved = await execute([trackerProgram, 'sdlc', 'result', 'read', '--task', scope.tracker.task_id, '--result', result],
       trackerEnv, undefined, signal)
@@ -244,6 +250,33 @@ export function apply(ctx: Context) {
       }
     }
     return saved
+  }
+
+  async function previousResult(scope: FleetTaskScope, signal: AbortSignal) {
+    const current = await readContext(scope, signal)
+    if (current.exit_code !== 0) return current
+    return readResult(scope, currentContext(current.output, scope).previous_result_id, signal)
+  }
+
+  async function testingCandidate(scope: FleetTaskScope, context: Record<string, unknown>, signal: AbortSignal) {
+    const review = await readResult(scope, context.previous_result_id, signal)
+    if (review.exit_code !== 0) return { failure: review }
+    const reviewer = object(review.output)
+    const reviewerOutput = reviewer.output
+    if (!isObject(reviewerOutput) || reviewerOutput.role !== 'reviewer'
+      || reviewer.previous_stage !== 'Review' || reviewer.next_stage !== 'Testing'
+      || !Number.isSafeInteger(reviewer.cycle)) throw new Error('Tracker returned no accepted review for this Tester assignment')
+    const development = await readResult(scope, reviewer.previous_result_id, signal)
+    if (development.exit_code !== 0) return { failure: development }
+    const developer = object(development.output)
+    const developerOutput = developer.output
+    if (!isObject(developerOutput) || developerOutput.role !== 'developer'
+      || (developer.previous_stage !== 'Development' && developer.previous_stage !== 'Rework')
+      || developer.next_stage !== 'Review' || developer.cycle !== reviewer.cycle
+      || !Array.isArray(developerOutput.pull_requests) || !developerOutput.pull_requests.length) {
+      throw new Error('Tracker returned no accepted Developer candidate for this review cycle')
+    }
+    return { reviewer, developer, pulls: developerOutput.pull_requests as readonly unknown[] }
   }
 
   async function readArtifact(scope: FleetTaskScope, reference: string | undefined, sha256: string | undefined, signal: AbortSignal) {
