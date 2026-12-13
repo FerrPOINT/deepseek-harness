@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createHubModelTransport } from '../src/fleet/hub-model.mjs'
+import { apply as installResearchTool } from '../src/fleet/research-tool.mjs'
 
 const deploymentId = '00000000-0000-4000-8000-000000000001'
 const generation = '00000000-0000-4000-8000-000000000002'
@@ -51,7 +52,10 @@ function sdkRequest(text = 'fixture', extra: Record<string, unknown> = {}) {
   })
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+})
 
 it('uses Fleet immutable inference custody and returns a pi-compatible completion', async () => {
   const calls: { request_id: string; native_run_id: string; invocation: Record<string, unknown> }[] = []
@@ -119,4 +123,44 @@ it('rejects unauthorized and changed identities before HTTP and reports a safe c
   const rejected = await bound(sdkRequest())
   expect(rejected.status).toBe(403)
   expect(await rejected.text()).not.toContain(token)
+})
+
+it('gives an admitted ordinary chat on a research deployment access to its signed model', async () => {
+  const response = { ...completion, choices: [{
+    index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'Ordinary reply' },
+  }] }
+  const fetch = vi.fn(async () => Response.json(response))
+  vi.stubGlobal('fetch', fetch)
+  const transport = createHubModelTransport(descriptor, { generation, token })
+  const sessionId = `fleet:${researchId}:${deploymentId}`
+  const chat = { ...admission, sessionId }
+  expect(() => transport.fetch(request, agent({ ...chat, sessionId: `fleet:${researchId}:${generation}` }), boundary)).toThrow()
+  expect(() => transport.fetch(request, agent({ ...chat, sessionId: `${sessionId}:extra` }), boundary)).toThrow()
+  expect(() => transport.fetch(request, agent({ ...chat, taskScope: {} }), boundary)).toThrow()
+  expect(fetch).not.toHaveBeenCalled()
+  const reply = await transport.fetch(request, agent(chat), boundary)(sdkRequest())
+  expect(await reply.text()).toContain('Ordinary reply')
+  expect(fetch).toHaveBeenCalledOnce()
+
+  vi.stubEnv('FLEET_AGENT_ID', deploymentId)
+  vi.stubEnv('PROJECT_WORKFLOW_API_TOKEN', 'fixture-workflow-token')
+  vi.stubEnv('CICD_API_TOKEN', 'fixture-forge-token')
+  vi.stubEnv('PDLC_FLEET_CONTROL_TOKEN', 'fixture-fleet-token')
+  const toolSchema = { name: 'fleet_research', description: 'Fixture research tool',
+    parameters: { type: 'object', additionalProperties: false } }
+  const spawn = vi.fn(() => ({
+    done: Promise.resolve({ exitCode: 0 }),
+    collected: { stdout: { readFrom: () => ({ text: JSON.stringify(toolSchema), lossy: false }) } },
+  }))
+  const register = vi.fn()
+  const guard = vi.fn()
+  const toolContext = { subprocess: { spawn }, tools: { register, guard }, on: vi.fn() }
+  await installResearchTool(toolContext as unknown as Parameters<typeof installResearchTool>[0])
+  const [tool, visibility] = register.mock.calls[0]!
+  expect(visibility.when({ agent: agent(chat) })).toBe(false)
+  expect(visibility.when({ agent: agent() })).toBe(true)
+  expect(guard.mock.calls[0]![0]({ name: 'fleet_research', agent: agent(chat) })).toEqual(expect.any(String))
+  await expect(tool.execute({}, { agent: agent(chat), signal: new AbortController().signal }))
+    .rejects.toThrow('No Fleet research run for this session')
+  expect(spawn).toHaveBeenCalledOnce()
 })

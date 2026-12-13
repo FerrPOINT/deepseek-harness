@@ -12,6 +12,13 @@ function isUuid(value) {
   return typeof value === 'string' && uuid.test(value) && value !== nil
 }
 
+function allowsResearchProfileModel(identity, deploymentId) {
+  if (identity.taskScope !== undefined) return false
+  if (fleetResearchRun(identity.sessionId, deploymentId) !== undefined) return true
+  const [kind, session, agent, ...extra] = identity.sessionId.split(':')
+  return kind === 'fleet' && isUuid(session) && agent === deploymentId && extra.length === 0
+}
+
 function callbackOrigin(value) {
   if (typeof value !== 'string' || /[\s\p{Cc}\\]/u.test(value)) throw new Error('Invalid Fleet callback origin')
   const url = new URL(value)
@@ -98,8 +105,7 @@ export function createHubModelTransport(descriptor, credential) {
       if (!session || session.id !== request.sessionId || !/^fleet-run-[0-9a-f]{64}$/.test(session.id)
         || admission?.identity.deploymentId !== deploymentId || admission?.identity.revision !== revision
         || boundary?.openTurnStartSeq === null || boundary?.openTurnStartSeq === undefined
-        || (researchPolicySha256 !== undefined && (admission.identity.taskScope !== undefined
-          || fleetResearchRun(admission.identity.sessionId, deploymentId) === undefined))) {
+        || (researchPolicySha256 !== undefined && !allowsResearchProfileModel(admission.identity, deploymentId))) {
         throw new Error('No accepted Fleet model session')
       }
       const nativeRun = session.id
