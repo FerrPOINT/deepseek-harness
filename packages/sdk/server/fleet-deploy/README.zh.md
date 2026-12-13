@@ -74,6 +74,6 @@ Developer 的部署代包含 Fleet 工作区命令策略及其 SHA-256 摘要。
 
 研究角色的部署代包含 Fleet 研究策略及其 SHA-256 摘要。确认已配置的访问范围并注册研究工具后，部署声明支持后台运行。Fleet 会话身份将工具绑定到原始研究运行及其 agent。研究角色的部署只允许在其分配的运行中使用该工具。
 
-对于使用签名回调的 AI（人工智能）Hub 模型，Fleet 将已批准的回调来源写入 `hubCallbackOrigin`，并选择 `fleet-hub` 提供方。Base 挂载 `/etc/dsh/hub-callback.json`，其中包含该部署代的凭据。工作进程注册传输后公布 `signed_hub_callback` 能力。每次请求都携带原生运行 ID 和稳定的请求 ID，使 Fleet 能验证已接收的运行，并在重试时读取原始结果。pi-ai 适配器使用其配置的请求传输读取已签名的 JSON 结果。
+对于使用签名回调的 AI（人工智能）Hub 模型，Fleet 将已批准的回调来源写入 `hubCallbackOrigin`，并选择 `fleet-hub` 提供方。Base 在选用的 Fleet 描述文件旁挂载 `hub-callback.json`，其中包含该运行配置的回调凭据。工作进程注册传输后公布 `signed_hub_callback` 能力。每次请求都携带原生运行 ID 和稳定的请求 ID，使 Fleet 能验证已接收的运行，并在重试时读取原始结果。pi-ai 适配器使用其配置的请求传输读取已签名的 JSON 结果。
 
 运行失败时，状态响应和终止事件会在 `error.message` 中提供可以安全显示的诊断信息。对于已有错误码的模型故障，`error.code` 标明原因。模型提供方的原始消息保留在原生会话日志中。

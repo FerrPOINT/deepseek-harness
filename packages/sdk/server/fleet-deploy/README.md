@@ -116,7 +116,8 @@ only that tool in the assigned run.
 
 For a signed AI Hub model, Fleet writes the approved callback origin into
 `hubCallbackOrigin` and selects the `fleet-hub` provider. Base mounts
-`/etc/dsh/hub-callback.json` with the credential for that generation.
+`hub-callback.json` next to the selected Fleet descriptor with that profile's
+callback credential.
 The worker publishes `signed_hub_callback` after registering the transport.
 Each request carries the native run ID and a stable request ID so Fleet can
 verify the accepted run and read the original result on retry. The pi-ai

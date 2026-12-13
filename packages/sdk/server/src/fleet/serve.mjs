@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, readFile } from 'node:fs/promises'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { fleetHttpServer } from './http.mjs'
@@ -61,6 +61,7 @@ async function main(configPath) {
   const workspaceCommand = await prepareWorkspaceCommand(config, env, workflowTools)
   const researchPolicySha256 = config.researchPolicySha256
   const signedHubCallback = config.hubCallbackOrigin !== undefined
+  if (signedHubCallback) env.DSH_FLEET_DESCRIPTOR = resolve(configPath)
   const workerPatches = [...patches]
   if (discussion) workerPatches.push(fileURLToPath(new URL('./discussion.patch.yml', import.meta.url)))
   if (workflowTools) workerPatches.push(fileURLToPath(new URL('./workflow-tools.patch.yml', import.meta.url)))

@@ -54,7 +54,8 @@ it('admits a research session only on its configured DSH deployment', async () =
       { kind: 'accepted', runId: 'fleet-run-' + 'e'.repeat(64), sessionId: params.sessionId,
         revision: params.revision, replayed: false })
   for (const researchPolicySha256 of [undefined, 'b'.repeat(64)]) {
-    const server = fleetHttpServer({ token, revision, deploymentId, researchPolicySha256,
+    const server = fleetHttpServer({ token, revision, deploymentId,
+      ...(researchPolicySha256 === undefined ? {} : { researchPolicySha256 }),
       provider: 'fixture', model: 'fixture' }, { request }, () => true)
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
@@ -134,7 +135,7 @@ it('advertises and invokes the workspace command only for the authenticated depl
   const execute = vi.fn(async () => ({ status: 200, stdout: 'original HEAD' }))
   for (const workspaceCommand of [undefined, { sha256: digest, execute }]) {
     const http = fleetHttpServer({ token, revision, deploymentId: 'fixture', provider: 'mock', model: 'mock',
-      workspaceCommand }, { request }, () => true)
+      ...(workspaceCommand === undefined ? {} : { workspaceCommand }) }, { request }, () => true)
     http.listen(0, '127.0.0.1')
     await once(http, 'listening')
     cleanups.push(async () => { http.closeAllConnections(); http.close(); await once(http, 'close') })
