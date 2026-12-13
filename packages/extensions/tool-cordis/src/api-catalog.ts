@@ -5903,6 +5903,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'reloads', description: 'Replaced plugins and their module locations.' }],
   },
   {
+    name: 'llm-pi-ai/request-fetch',
+    mode: 'waterfall',
+    signature: '\'llm-pi-ai/request-fetch\'( request: PiAiRequestHeaderContext, next: () => typeof fetch | undefined, ): typeof fetch | undefined',
+    summary: 'Select a request-local HTTP transport for an already resolved model.',
+    description: 'Select a request-local HTTP transport for an already resolved model.',
+    parameters: [{ name: 'request', description: 'immutable routing metadata for this inference call.' }, { name: 'next', description: 'continue transport selection through the remaining listeners.' }],
+  },
+  {
     name: 'llm-pi-ai/request-headers',
     mode: 'waterfall',
     signature: '\'llm-pi-ai/request-headers\'(request: PiAiRequestHeaderContext, headers: Headers, next: () => Headers): Headers',
@@ -9568,7 +9576,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ResumeAgentOptions',
-    declaration: 'export interface ResumeAgentOptions {\n    readonly resumeSessionId: SessionId;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
+    declaration: 'export interface ResumeAgentOptions {\n    readonly resumeSessionId: SessionId;\n    readonly resumePendingInput?: boolean;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
   },
   {
     name: 'ReviewDecision',

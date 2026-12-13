@@ -156,11 +156,17 @@ describe('publishableImage', () => {
     const { root } = fixture()
     const outside = mkdtempSync(join(tmpdir(), 'dsh-doc-site-outside-'))
     roots.push(outside)
-    writeFileSync(join(outside, 'secret.png'), 'not really a png\n')
-    symlinkSync(join(outside, 'secret.png'), join(root, 'packages/linked.png'))
+    const externalImage = join(outside, 'secret.png')
+    const linkedDirectory = join(root, 'packages/linked')
+    writeFileSync(externalImage, 'not really a png\n')
+    symlinkSync(outside, linkedDirectory, 'junction')
 
-    expect(publishableImage(join(root, 'packages/linked.png'), realpathSync(root))).toBeUndefined()
-    expect(publishableImage(join(outside, 'secret.png'), realpathSync(root))).toBeUndefined()
+    try {
+      expect(publishableImage(join(linkedDirectory, 'secret.png'), realpathSync(root))).toBeUndefined()
+      expect(publishableImage(externalImage, realpathSync(root))).toBeUndefined()
+    } finally {
+      unlinkSync(linkedDirectory)
+    }
   })
 
   it('refuses a directory', () => {

@@ -578,7 +578,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'fleet/interaction-closed': ClosedInteraction
 ```
 
-来源：[`packages/sdk/server/src/fleet-interactions.ts:21`](../packages/sdk/server/src/fleet-interactions.ts)
+来源：[`packages/sdk/server/src/fleet-interactions.ts:22`](../packages/sdk/server/src/fleet-interactions.ts)
 
 <a id="fleetinteraction-requested--log-only"></a>
 
@@ -589,7 +589,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'fleet/interaction-requested': FleetInteraction
 ```
 
-来源：[`packages/sdk/server/src/fleet-interactions.ts:19`](../packages/sdk/server/src/fleet-interactions.ts)
+来源：[`packages/sdk/server/src/fleet-interactions.ts:20`](../packages/sdk/server/src/fleet-interactions.ts)
 
 ### `goal/*`
 
@@ -3492,7 +3492,7 @@ SHA-256: `84bbfdce7d2eab5b0c53e72ff7406db856c8bfd621b965b72fd86598ba493bf7`
 
 SHA-256: `a0e8967f9fa9dbf43b16e831780db9ae6b3399670ab3861b62109eefdf12391b`
 
-来源：[`packages/sdk/server/src/fleet-interactions.ts:14`](../packages/sdk/server/src/fleet-interactions.ts)
+来源：[`packages/sdk/server/src/fleet-interactions.ts:15`](../packages/sdk/server/src/fleet-interactions.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -3796,7 +3796,7 @@ SHA-256: `5808e36c95355f0e745201b5db1b6bcec4ebf5adb75d3e82d7d59cc89635ab80`
 
 SHA-256: `fb19d859c1dcce4a0811cdebd7ceafd8cde6d357618e07b1125a1ab46c661dc2`
 
-来源：[`packages/sdk/server/src/fleet-interactions.ts:7`](../packages/sdk/server/src/fleet-interactions.ts)
+来源：[`packages/sdk/server/src/fleet-interactions.ts:8`](../packages/sdk/server/src/fleet-interactions.ts)
 
 | kind | form 属性 | 其他必需字段 | 完整定义 |
 |---|---|---|---|
@@ -3813,7 +3813,7 @@ SHA-256: `fb19d859c1dcce4a0811cdebd7ceafd8cde6d357618e07b1125a1ab46c661dc2`
 
 SHA-256: `a5a34a9644b64211d9b594c15401d3c91947550384b28dfcc3bbe30314cd81f2`
 
-来源：[`packages/sdk/server/src/fleet-run.ts:14`](../packages/sdk/server/src/fleet-run.ts)
+来源：[`packages/sdk/server/src/fleet-run.ts:15`](../packages/sdk/server/src/fleet-run.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -4858,7 +4858,7 @@ SHA-256: `2fe5026daf14bd4ff2b7bfb7cf9791c302d9cbba06802178b6dfec00b892698f`
 
 SHA-256: `0b49d8a33ef24ea2317894d72cd801cf9e21e142844c3549bc4543d5e6b7a494`
 
-来源：[`packages/sdk/server/src/fleet-interactions.ts:11`](../packages/sdk/server/src/fleet-interactions.ts)
+来源：[`packages/sdk/server/src/fleet-interactions.ts:12`](../packages/sdk/server/src/fleet-interactions.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -6850,7 +6850,7 @@ SHA-256: `693f4952fb5565da96c06bace8924b098ac2fbc915fde0ff8019701183abc057`
 
 SHA-256: `efeb7d10762a9e78128ab3510f1aa9d4044bd730c13290edc85c74f597014c5f`
 
-来源：[`packages/sdk/server/src/fleet-run.ts:24`](../packages/sdk/server/src/fleet-run.ts)
+来源：[`packages/sdk/server/src/fleet-run.ts:25`](../packages/sdk/server/src/fleet-run.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -7103,7 +7103,7 @@ SHA-256: `3247e566f4340029325b70e4366b56fa9719977f1e39033b769a2ec221ab22a9`
 
 SHA-256: `946d1d4c228456be8f4399950c545f8eaf588acec9536a93da1c34527cf7fa70`
 
-来源：[`packages/sdk/server/src/fleet-interactions.ts:8`](../packages/sdk/server/src/fleet-interactions.ts)
+来源：[`packages/sdk/server/src/fleet-interactions.ts:9`](../packages/sdk/server/src/fleet-interactions.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -7716,7 +7716,7 @@ SHA-256: `dba54c09c6e7aafc9acbed7792ecc920d99f92d0784aeeed10af55f7fe0bc8cd`
 
 SHA-256: `9fd6d070ba9f109a311ed681618cfc5ab63bd552bb42138477664df27a7a5e11`
 
-来源：[`packages/sdk/server/src/fleet-interactions.ts:9`](../packages/sdk/server/src/fleet-interactions.ts)
+来源：[`packages/sdk/server/src/fleet-interactions.ts:10`](../packages/sdk/server/src/fleet-interactions.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|

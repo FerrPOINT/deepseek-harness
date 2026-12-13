@@ -1269,6 +1269,25 @@ Source: [`packages/llm/llm/src/index.ts`](../../packages/llm/llm/src/index.ts)
 
 ### `llm-pi-ai/*` events
 
+<a id="llm-pi-airequest-fetch--waterfall"></a>
+
+#### `llm-pi-ai/request-fetch` — waterfall
+
+Select a request-local HTTP transport for an already resolved model.
+
+```ts cordis-catalog
+/**
+ * Select a request-local HTTP transport for an already resolved model.
+ * @mode waterfall
+ * @param request - immutable routing metadata for this inference call.
+ * @param next - continue transport selection through the remaining listeners.
+ * @returns the selected fetch implementation, or undefined for the provider transport.
+ */
+'llm-pi-ai/request-fetch'( request: PiAiRequestHeaderContext, next: () => typeof fetch | undefined, ): typeof fetch | undefined
+```
+
+Source: [`packages/llm/llm-pi-ai/src/index.ts`](../../packages/llm/llm-pi-ai/src/index.ts)
+
 <a id="llm-pi-airequest-headers--waterfall"></a>
 
 #### `llm-pi-ai/request-headers` — waterfall

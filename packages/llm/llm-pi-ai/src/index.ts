@@ -113,7 +113,13 @@ declare module '@deepseek-ai/cordis' {
      * @returns headers passed to pi-ai after Harness attribution is applied.
      */
     'llm-pi-ai/request-headers'(request: PiAiRequestHeaderContext, headers: Headers, next: () => Headers): Headers
-    /** Select a request-local HTTP transport for an already resolved model. */
+    /**
+     * Select a request-local HTTP transport for an already resolved model.
+     * @mode waterfall
+     * @param request - immutable routing metadata for this inference call.
+     * @param next - continue transport selection through the remaining listeners.
+     * @returns the selected fetch implementation, or undefined for the provider transport.
+     */
     'llm-pi-ai/request-fetch'(
       request: PiAiRequestHeaderContext, next: () => typeof fetch | undefined,
     ): typeof fetch | undefined

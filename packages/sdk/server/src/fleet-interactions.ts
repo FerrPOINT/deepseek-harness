@@ -4,6 +4,7 @@ import type { ApprovalRequestParams, SdkUserQuestionRequest } from '@deepseek-ai
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { parseHostAnswer } from './user-questions.ts'
 
+/** Approval or question presented to the owner of a running Fleet turn. */
 export type FleetInteraction =
   | { kind: 'approval'; requestId: string; prompt: string }
   | { kind: 'question'; requestId: string; questions: PublicQuestion[] }
@@ -44,10 +45,16 @@ function isQuestion(item: unknown): item is PublicQuestion {
       && typeof option.label === 'string' && (option.description === undefined || typeof option.description === 'string')))
 }
 
+/** Public projection of one persisted Fleet interaction event. */
 export type FleetInteractionRecord =
   | { seq: number; type: 'interaction-requested'; interaction: FleetInteraction }
   | ({ seq: number; type: 'interaction-closed' } & ClosedInteraction)
 
+/**
+ * Validate and project one event from the native Session.
+ * @param event - persisted event at its native sequence number.
+ * @returns the public interaction record, or undefined for other events.
+ */
 export function fleetInteractionRecord(event: SessionEvent): FleetInteractionRecord | undefined {
   if (event.type !== 'fleet/interaction-requested' && event.type !== 'fleet/interaction-closed') return
   const data: unknown = event.data
@@ -73,6 +80,13 @@ export function fleetInteractionRecord(event: SessionEvent): FleetInteractionRec
 export class FleetInteractions {
   private readonly waiting = new Map<string, Waiting>()
 
+  /**
+   * Await approval for one action in the current turn.
+   * @param agent - Agent that owns the requesting turn.
+   * @param request - approval request from that Agent.
+   * @param signal - cancellation bound to the pending action.
+   * @returns the one-time approval or denial from Fleet.
+   */
   askApproval(agent: Agent, request: ApprovalRequestParams, signal: AbortSignal): Promise<unknown> {
     const prompt = request.reason?.trim() || 'Confirm ' + request.toolName
     if (Buffer.byteLength(prompt) > 16384) throw new TypeError('Approval prompt exceeds Fleet limits')
@@ -83,6 +97,13 @@ export class FleetInteractions {
     })
   }
 
+  /**
+   * Await answers limited to the presented questions and choices.
+   * @param agent - Agent that owns the requesting turn.
+   * @param request - native question request and answer constraints.
+   * @param signal - cancellation bound to the pending question.
+   * @returns the validated answers or a cancellation result.
+   */
   askQuestion(agent: Agent, request: SdkUserQuestionRequest, signal: AbortSignal): Promise<unknown> {
     const questions: PublicQuestion[] = request.questions.map(
       ({ id, question, detail, header, options, multiSelect, intent }) => {
@@ -151,7 +172,17 @@ export class FleetInteractions {
     return promise.promise
   }
 
-  answer(agent: Agent, kind: FleetInteraction['kind'], requestId: unknown, response: unknown) {
+  /**
+   * Apply a decision to its live request once.
+   * @param agent - Agent identified by the original run.
+   * @param kind - interaction type from the selected endpoint.
+   * @param requestId - identifier supplied by the Fleet client.
+   * @param response - untrusted decision payload to validate.
+   * @returns the resolution, invalid-answer, or not-pending receipt.
+   */
+  answer(
+    agent: Agent, kind: FleetInteraction['kind'], requestId: unknown, response: unknown,
+  ): { kind: 'invalid-answer' } | { kind: 'not-pending' } | { kind: 'resolved' } {
     if (typeof requestId !== 'string' || !uuid.test(requestId)) return { kind: 'invalid-answer' as const }
     const pending = this.waiting.get(requestId)
     if (pending === undefined || pending.agent !== agent || pending.interaction.kind !== kind) {

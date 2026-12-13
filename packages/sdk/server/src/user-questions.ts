@@ -60,7 +60,12 @@ export class SdkUserQuestionBridge {
   }
 }
 
-/** Validate the untrusted host response before it enters a tool result or approval decision. */
+/**
+ * Validate the host response before a tool or approval consumes it.
+ * @param value - untrusted answer received from the host.
+ * @param questionIds - identifiers from the original question request.
+ * @returns one validated answer per question ID.
+ */
 export function parseHostAnswer(value: unknown, questionIds: readonly string[]): SdkUserQuestionAnswer {
   const badAnswer = (): never => { throw new UserQuestionError('SDK host must answer each question id exactly once with selected labels and optional custom text', 'BAD_ANSWER') }
   if (value !== null && typeof value === 'object' && 'cancelled' in value) {

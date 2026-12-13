@@ -11,6 +11,7 @@ import { fleetResearchRun, fleetRunAdmission, fleetTaskScope, type FleetTaskScop
 
 const prefix = 'fleet-run-'
 
+/** Fleet identity recorded alongside the admitted native input. */
 export interface FleetRunIdentity {
   readonly sessionId: string
   readonly deploymentId: string
@@ -25,20 +26,45 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
+/** Validated admission request with its stable operation key and input. */
 export interface FleetRunParams extends FleetRunIdentity {
   readonly key: string
   readonly input: string
 }
 
-export function fleetRunSessionId({ deploymentId, key }: FleetRunParams): SessionId {
+interface AcceptedFleetRun {
+  kind: 'accepted'
+  runId: SessionId
+  messageId: UserMessage['id']
+  replayed: boolean
+  sessionId: string
+  revision: string
+}
+
+/**
+ * Derive a stable native Session for an operation in one deployment.
+ * @param params - validated request containing the deployment ID and operation key.
+ * @returns the reserved Fleet Session ID.
+ */
+export function fleetRunSessionId(params: FleetRunParams): SessionId {
+  const { deploymentId, key } = params
   const hash = createHash('sha256').update(deploymentId).update('\0').update(key).digest('hex')
   return brandString<SessionId>(prefix + hash)
 }
 
+/**
+ * Recognize the canonical native Fleet run ID.
+ * @param value - identifier from the caller or persistence layer.
+ * @returns whether the value is a reserved Fleet run ID.
+ */
 export function isFleetRunId(value: unknown): value is SessionId {
   return typeof value === 'string' && /^fleet-run-[a-f0-9]{64}$/.test(value)
 }
 
+/**
+ * Prevent ordinary Session methods from addressing Fleet-owned runs.
+ * @param sessionId - identifier supplied to an ordinary Session method.
+ */
 export function requireOrdinarySession(sessionId: string): void {
   if (sessionId.startsWith(prefix)) throw new Error('Fleet run sessions require the Fleet run API')
 }
@@ -55,6 +81,11 @@ function isDigest(value: unknown): value is string {
   return typeof value === 'string' && sha256.test(value)
 }
 
+/**
+ * Validate and normalize the Fleet admission request.
+ * @param params - fields received through JSON-RPC.
+ * @returns the request and its validated optional task scope.
+ */
 export function fleetRunParams(params: Record<string, unknown> | undefined): FleetRunParams {
   if (params === undefined || Object.keys(params).some(field => !requestFields.has(field))) {
     throw new TypeError('Invalid Fleet request fields')
@@ -72,7 +103,15 @@ export function fleetRunParams(params: Record<string, unknown> | undefined): Fle
   return { key, input, sessionId, deploymentId, revision, requestHash, ...(taskScope === undefined ? {} : { taskScope }) }
 }
 
-export function fleetRunAddress(params: Record<string, unknown> | undefined, allowCursor = false) {
+/**
+ * Parse the native run ID and the optional event cursor.
+ * @param params - fields received through JSON-RPC.
+ * @param allowCursor - whether the selected method supports cursor-based reads.
+ * @returns the native Session ID and the last observed event sequence.
+ */
+export function fleetRunAddress(
+  params: Record<string, unknown> | undefined, allowCursor = false,
+): { sessionId: SessionId; after: number } {
   const runId = params?.runId
   if (params === undefined || !isFleetRunId(runId)
     || Object.keys(params).some(field => field !== 'runId' && !(allowCursor && field === 'after'))) {
@@ -85,7 +124,16 @@ export function fleetRunAddress(params: Record<string, unknown> | undefined, all
   return { sessionId: runId, after }
 }
 
-export function fleetRunAdmissionReceipt(runId: SessionId, events: readonly SessionEvent[], params: FleetRunParams) {
+/**
+ * Compare the durable admission record with an exact repeated request.
+ * @param runId - native Session ID computed for the operation.
+ * @param events - persisted events for the run.
+ * @param params - the repeated request.
+ * @returns an accepted or conflict receipt, or undefined when admission has not been recorded.
+ */
+export function fleetRunAdmissionReceipt(
+  runId: SessionId, events: readonly SessionEvent[], params: FleetRunParams,
+): AcceptedFleetRun | { kind: 'conflict' } | undefined {
   const admission = fleetRunAdmission(events)
   if (admission === undefined) return undefined
   const { identity, prompt } = admission
@@ -129,12 +177,37 @@ function fleetRunError(code: string | undefined): FleetRunError {
   return { message: 'DSH run failed' }
 }
 
+/**
+ * Determine whether the run has finished.
+ * @param status - durable run status.
+ * @returns whether the run has reached a terminal state.
+ */
 export function fleetRunTerminal(status: FleetRunStatus): boolean {
   return status !== 'queued' && status !== 'running'
 }
 
-/** Read only the run's own turn. Native Session offsets are stable even when private events are omitted. */
-export function fleetRunSnapshot(sessionId: SessionId, log: readonly SessionEvent[], after: number) {
+type FleetRunSnapshot = { kind: 'not-found' } | {
+  kind: 'run'
+  runId: SessionId
+  messageId: UserMessage['id']
+  sessionId: string
+  revision: string
+  status: FleetRunStatus
+  error?: FleetRunError
+  output: string
+  pending: FleetInteraction[]
+  cursor: number
+  events: FleetRunEvent[]
+}
+
+/**
+ * Project the run's own turn with stable native sequence numbers.
+ * @param sessionId - native run ID.
+ * @param log - events from that Session.
+ * @param after - last event sequence the caller has observed.
+ * @returns the public run state and new events, or a not-found receipt.
+ */
+export function fleetRunSnapshot(sessionId: SessionId, log: readonly SessionEvent[], after: number): FleetRunSnapshot {
   const admission = fleetRunAdmission(log)
   if (admission === undefined) return { kind: 'not-found' as const }
   const { prompt, identity, seq } = admission
@@ -202,9 +275,17 @@ export function fleetRunSnapshot(sessionId: SessionId, log: readonly SessionEven
   }
 }
 
+/**
+ * Return the durable identity of an accepted Fleet run.
+ * @param runId - native Session ID for the accepted operation.
+ * @param messageId - native ID of the accepted user input.
+ * @param identity - Fleet identity recorded with the input.
+ * @param replayed - whether the operation reused its stored admission record.
+ * @returns the accepted run receipt.
+ */
 export function fleetRunReceipt(
   runId: SessionId, messageId: UserMessage['id'], identity: FleetRunIdentity, replayed: boolean,
-) {
+): AcceptedFleetRun {
   return {
     kind: 'accepted' as const, runId, messageId, replayed, sessionId: identity.sessionId, revision: identity.revision,
   }

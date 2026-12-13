@@ -81,6 +81,24 @@ Stdout 只承载 JSON-RPC 帧，客户端可以逐字节解析；诊断信息应
 
 `session/wait` 观察已有 SDK 会话，直到受管理后代及其触发的根 Agent 后续轮次完成。它拒绝未知或已释放的根 Agent，不会创建会话，并在后代检查期间根 Agent 持续空闲后响应。收件箱消息处于停放状态的空闲子级继续驻留，但不延迟此响应；后续唤醒输入可使其继续运行。完成前发出的会话通知在 stdio 传输上先于响应到达。Agent 的运行时错误会保留在对应的确切会话中，直到后续提交的 `turn/end` 记录结果；否则等待请求会失败，即使错误发生在等待请求之前。终止事件已经记录的错误仍通过会话事件表达，后续成功的活动会清除较早的运行时错误。
 
+### Fleet 运行接收
+
+Fleet 传输使用 `fleet/run/submit` 提交一次运行，并用 `fleet/run/lookup` 查询其接收凭据。两种方法都接收原始的 `{ key, input, sessionId, deploymentId, revision, requestHash }`。传输提供 Fleet 聊天会话、部署标识、不可变的配置修订版本和原始传输请求的 SHA-256。操作键和部署 ID 决定稳定的原生 Session ID。接收凭据返回运行 ID、原始消息 ID、Fleet 聊天会话 ID、修订版本以及响应是否复用了持久化凭据。
+
+相同操作键和部署收到不同请求时返回 `{ kind: "conflict" }`。查询时若未记录输入，则返回 `{ kind: "not-found" }`。
+
+Session 的原生收件箱事件通过持久化检查点后，服务器才确认接收。输入被领取或 SDK 进程重启后，读取仍能看到该事件。重放保存的凭据不发送新输入，也不重新打开 Session。Fleet 管理的 Session ID 使用保留前缀 `fleet-run-`。
+
+客户端使用 `fleet/run/get { runId, after? }` 读取指定运行。响应包括当前状态、最新助手文本和原生序号大于 `after` 的公开 Session 事件。省略 `after` 时从开头读取。状态为 `queued`、`running`、`completed`、`failed`、`cancelled` 或 `interrupted`。
+
+`fleet/run/recover { runId }` 通过原生 Session 恢复已保存且尚未结束的运行。仍在排队的持久化输入可以处理一次。已开始但中断的轮次以 `interrupted` 结束，不会再次调用模型。`fleet/run/stop { runId }` 取消该运行中正在处理或已持久化的输入。已结束的运行保留其记录状态。未知 ID 返回 `{ kind: "not-found" }`。
+
+Fleet HTTP 传输通过 `dsh --profile sdk` 启动 SDK 工作进程。在可用的 `dsh` 和已发布 SDK 包环境中运行 `node packages/sdk/server/src/fleet/serve.mjs /absolute/path/config.json`。JSON 配置需要 `deploymentId`、`revision`（部署配置的 SHA-256）、`provider`、`model`、`cwd`、`patches`（数组）、`port` 和 `tokenFile`。工作目录、补丁文件和 token 文件使用绝对路径。每个 DSH 部署使用独立的 `DSH_HOME` 和工作区。将配置和 token 放在工作目录之外，并为服务提供专用网络访问。
+
+通过认证的传输在 SDK 握手后提供 `GET /health` 和 `GET /v1/capabilities`。提交和查询使用包含 `input` 和 `session_id` 的同一 JSON 内容，并携带 `Idempotency-Key` 与 `X-DSH-Deployment-Revision`。可选的 `model` 和 `provider` 必须与部署相符。使用原生 ID 调用 `GET /v1/runs/{id}`、`GET /v1/runs/{id}/events` 或 `POST /v1/runs/{id}/stop`。事件流支持 `Last-Event-ID`。读取状态或事件时，只有原部署修订版本仍处于活动状态，才会恢复尚未结束的运行。
+
+用户决策绑定到实际运行及其请求 ID。`GET /v1/runs/{id}` 列出待处理的 `approvals` 和 `questions`，事件流包括对应的请求及关闭事件。使用 `POST /v1/runs/{id}/approval` 提交 `{ request_id, choice, resolve_all: false }`，可选值为 `once` 和 `deny`。使用 `POST /v1/runs/{id}/question` 提交 `{ request_id, response }`，其中 `response` 包含以问题 ID 为键的 `answers`，或为 `{ cancelled: true }`。停止或中断的运行拒绝迟到的决策。使用 `POST /v1/runs/{id}/steer` 提交 `{ input }`，将指导输入排入当前轮次。引导操作不会启动新的运行。
+
 <a id="native-user-questions"></a>
 ### 原生用户问答
 
