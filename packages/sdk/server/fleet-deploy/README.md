@@ -108,6 +108,10 @@ In the active Developer run, use `forge_workspace` to read the assigned workspac
 
 In the active Reviewer run, use `forge_review` to list the task's pull requests and read each PR's review context. Use the exact base and head SHAs for patches, source, check receipts, and comments. Follow `next_offset` to read each patch completely. Read a saved comment by its original operation UUID.
 
+In the active Tester run, start with `forge_review` and its `candidate` action. DSH follows the accepted Reviewer result to the original Developer result and checks Forge evidence against its pull requests and head SHAs. Read a pipeline from the candidate's check page and artifact metadata from a job in that pipeline. Tester has read-only access to Forge review evidence.
+
+In the active DevOps run, use `forge_delivery` to read the accepted results, the published Wiki plan, and the assigned Forge workspace. Before submission DSH checks the merged pull requests, original build publication, immutable commit, published delivery recipe, and active DevOps session. Use the original Forge operation UUID to read or reconcile the receipt. Read the target through `environments` and verify the served candidate there before reporting delivery.
+
 The research generation includes Fleet's research policy and its SHA-256
 digest. It advertises background run support after confirming the installed
 scope and registering the research tool. The Fleet session identity binds the

@@ -7,6 +7,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { ToolActivationContext, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { deliveryActions, executeForgeDelivery } from './forge-delivery.mjs'
 import { executeForgeReview, reviewActions } from './forge-review.mjs'
 import { executeForgeWorkspace, forgeActions } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
@@ -123,10 +124,16 @@ export function apply(ctx: Context) {
   const trackerEnv = { TASKTRACKER_TOKEN }
   const workflowEnv = { PROJECT_WORKFLOW_API_TOKEN, PROJECT_WORKFLOW_MODE: 'platform' }
   const forgeToken = process.env.CICD_API_TOKEN
+  const wikiToken = process.env.WIKI_TOKEN
   const credentials = [trackerEnv.TASKTRACKER_TOKEN, workflowEnv.PROJECT_WORKFLOW_API_TOKEN]
   if (forgeToken) credentials.push(forgeToken)
+  if (wikiToken) credentials.push(wikiToken)
   const redact = (value: string) => credentials.reduce((text, credential) => text.replaceAll(credential, '[credential]'), value)
   const when = ({ agent }: ToolActivationContext) => scopeFor(agent, FLEET_AGENT_ID) !== undefined
+  const withoutCheckout = ({ agent }: ToolActivationContext) => {
+    const scope = scopeFor(agent, FLEET_AGENT_ID)
+    return scope !== undefined && scope.tracker.forge_session_id === undefined
+  }
   const requireScope = ({ agent }: ToolRunContext) => {
     const scope = scopeFor(agent, FLEET_AGENT_ID)
     if (scope === undefined) throw new Error('No Fleet task assignment for this run')
@@ -176,9 +183,10 @@ export function apply(ctx: Context) {
     }), { when: ({ agent }) => scopeFor(agent, FLEET_AGENT_ID)?.tracker.forge_session_id !== undefined })
     ctx.tools.register(defineTool({
       name: 'forge_review',
-      description: 'Read linked pull requests and exact source and CI evidence for the current Reviewer assignment. Publish or read review comments.',
+      description: 'Read task-linked source and CI evidence for Reviewer or Tester. Only Reviewer can publish Forge review comments.',
       parameters: {
-        action: { type: 'string', required: true, enum: reviewActions },
+        action: { type: 'string', required: true, enum: reviewActions,
+          description: 'Tester uses candidate first to read the accepted Reviewer and Developer results.' },
         repository_id: { type: 'string', description: 'Forge repository UUID returned by pull_requests.' },
         number: { type: 'integer', description: 'Pull request number returned by pull_requests.' },
         base_sha: { type: 'string', description: 'Exact base SHA returned by context.' },
@@ -188,6 +196,8 @@ export function apply(ctx: Context) {
         offset: { type: 'integer', description: 'Next byte offset for patch, or item offset for checks, comments, or tree.' },
         document: { type: 'string', description: 'Forge comment JSON with original operation_id, base_sha, head_sha, body, severity, and anchor.' },
         operation_id: { type: 'string', description: 'Original Forge operation UUID to read a saved comment.' },
+        pipeline_id: { type: 'string', description: 'Pipeline UUID from checks for the same commit and page offset.' },
+        job_id: { type: 'string', description: 'Job UUID returned by pipeline for artifact evidence.' },
       },
       output,
       timeoutMs: 120000,
@@ -197,12 +207,70 @@ export function apply(ctx: Context) {
         if (current.exit_code !== 0) return current
         const cli = (options: string[], input?: string) => execute(
           ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, input, exec.signal)
-        return executeForgeReview(args, scope, currentContext(current.output, scope), cli, redact)
+        const context = currentContext(current.output, scope)
+        if (context.stage === 'Testing' && context.status === 'InProgress' && !scope.tracker.forge_session_id) {
+          const input = await reviewedCandidate(scope, context.previous_result_id, exec.signal)
+          if ('failure' in input) return input.failure
+          return executeForgeReview(args, scope, context, cli, redact, input)
+        }
+        return executeForgeReview(args, scope, context, cli, redact)
       },
-    }), { when: ({ agent }) => {
-      const scope = scopeFor(agent, FLEET_AGENT_ID)
-      return scope !== undefined && scope.tracker.forge_session_id === undefined
-    } })
+    }), { when: withoutCheckout })
+    if (wikiToken) ctx.tools.register(defineTool({
+      name: 'forge_delivery',
+      description: 'Read the accepted candidate, Wiki plan and Forge receipts. Submit or reconcile the published recipe for the active DevOps assignment.',
+      parameters: {
+        action: { type: 'string', required: true, enum: deliveryActions },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID for deploy, operation, or reconcile.' },
+        expected_version: { type: 'integer', description: 'Expected workspace version returned by workspace.' },
+        recipe: { type: 'string', description: 'Published Forge delivery recipe from the workspace profile and Wiki plan.' },
+      },
+      output,
+      timeoutMs: 120000,
+      async execute(args, exec) {
+        const scope = requireScope(exec)
+        const signal = exec.signal
+        const current = await readContext(scope, signal)
+        if (current.exit_code !== 0) return current
+        const context = currentContext(current.output, scope)
+        if (context.stage !== 'Deployment' || context.status !== 'InProgress' || scope.tracker.forge_session_id) {
+          throw new Error('Forge delivery requires the current DevOps assignment')
+        }
+        const tested = await readResult(scope, context.previous_result_id, signal)
+        if (tested.exit_code !== 0) return tested
+        const tester = object(tested.output)
+        if (!isObject(tester.output) || tester.output.role !== 'tester'
+          || tester.previous_stage !== 'Testing' || tester.next_stage !== 'Deployment' || !Number.isSafeInteger(tester.cycle)) {
+          throw new Error('Tracker returned no accepted Tester result for this DevOps assignment')
+        }
+        const candidate = await reviewedCandidate(scope, tester.previous_result_id, signal)
+        if ('failure' in candidate) return candidate.failure
+        if (candidate.reviewer.cycle !== tester.cycle) throw new Error('Accepted Tester and Reviewer results differ in cycle')
+        const sourced = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
+        if (sourced.exit_code !== 0) return sourced
+        const source = object(sourced.output)
+        const binding = source.binding
+        const receipt = isObject(source.current) ? source.current.receipt : undefined
+        if (source.state !== 'bound' || !isObject(binding) || binding.task_id !== scope.tracker.task_id
+          || binding.root_task_id !== scope.tracker.task_id || binding.project_id !== scope.tracker.project_id
+          || binding.tracker_instance_id !== scope.tracker.tracker_instance_id || !isObject(receipt)
+          || !matchesAssignment(receipt.assignment, scope, 'fencing_token')
+          || !isObject(receipt.task) || receipt.task.stage !== 'Deployment' || receipt.task.status !== 'InProgress'
+          || receipt.task.cycle !== tester.cycle || receipt.task.previous_result_id !== tester.result_id) {
+          throw new Error('Tracker source differs from the active DevOps assignment')
+        }
+        const forge = (options: string[]) => execute(
+          ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, undefined, signal)
+        const readPlan = () => {
+          const namespace = binding.namespace
+          if (!isObject(namespace) || typeof namespace.namespace_id !== 'string'
+            || !uuidPattern.test(namespace.namespace_id)) throw new Error('Wiki delivery namespace is missing')
+          return execute(['/usr/local/bin/wiki', 'doc', 'get', `devops-delivery-${scope.tracker.project_id.replaceAll('-', '')}`],
+            { WIKI_TOKEN: wikiToken, WIKI_DELIVERY_TASK: scope.tracker.task_id, WIKI_DELIVERY_NAMESPACE: namespace.namespace_id }, undefined, signal)
+        }
+        return executeForgeDelivery(args, scope, binding, { tester, ...candidate }, forge, readPlan)
+      },
+    }), { when: withoutCheckout })
   }
 
   async function uploadArtifact(scope: FleetTaskScope, fileName: string | undefined, content: string | undefined, signal: AbortSignal) {
@@ -230,10 +298,7 @@ export function apply(ctx: Context) {
     })
   }
 
-  async function previousResult(scope: FleetTaskScope, signal: AbortSignal) {
-    const current = await readContext(scope, signal)
-    if (current.exit_code !== 0) return current
-    const result = currentContext(current.output, scope).previous_result_id
+  async function readResult(scope: FleetTaskScope, result: unknown, signal: AbortSignal) {
     if (typeof result !== 'string' || !uuidPattern.test(result)) throw new Error('No accepted predecessor result for this assignment')
     const saved = await execute([trackerProgram, 'sdlc', 'result', 'read', '--task', scope.tracker.task_id, '--result', result],
       trackerEnv, undefined, signal)
@@ -244,6 +309,33 @@ export function apply(ctx: Context) {
       }
     }
     return saved
+  }
+
+  async function previousResult(scope: FleetTaskScope, signal: AbortSignal) {
+    const current = await readContext(scope, signal)
+    if (current.exit_code !== 0) return current
+    return readResult(scope, currentContext(current.output, scope).previous_result_id, signal)
+  }
+
+  async function reviewedCandidate(scope: FleetTaskScope, reviewerId: unknown, signal: AbortSignal) {
+    const review = await readResult(scope, reviewerId, signal)
+    if (review.exit_code !== 0) return { failure: review }
+    const reviewer = object(review.output)
+    const reviewerOutput = reviewer.output
+    if (!isObject(reviewerOutput) || reviewerOutput.role !== 'reviewer'
+      || reviewer.previous_stage !== 'Review' || reviewer.next_stage !== 'Testing'
+      || !Number.isSafeInteger(reviewer.cycle)) throw new Error('Tracker returned no accepted review for this assignment')
+    const development = await readResult(scope, reviewer.previous_result_id, signal)
+    if (development.exit_code !== 0) return { failure: development }
+    const developer = object(development.output)
+    const developerOutput = developer.output
+    if (!isObject(developerOutput) || developerOutput.role !== 'developer'
+      || (developer.previous_stage !== 'Development' && developer.previous_stage !== 'Rework')
+      || developer.next_stage !== 'Review' || developer.cycle !== reviewer.cycle
+      || !Array.isArray(developerOutput.pull_requests) || !developerOutput.pull_requests.length) {
+      throw new Error('Tracker returned no accepted Developer candidate for this review cycle')
+    }
+    return { reviewer, developer, pulls: developerOutput.pull_requests as readonly unknown[] }
   }
 
   async function readArtifact(scope: FleetTaskScope, reference: string | undefined, sha256: string | undefined, signal: AbortSignal) {

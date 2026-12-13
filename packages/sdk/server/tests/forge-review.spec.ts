@@ -31,7 +31,7 @@ it('keeps review evidence on the linked PR and revision and reads a complete UTF
   const target = { repository_id: repository, number: 2, ...review }
 
   await expect(run({ action: 'pull_requests' }, { ...context, stage: 'Development' }))
-    .rejects.toThrow('active Reviewer assignment')
+    .rejects.toThrow('active Reviewer or Tester assignment')
   expect(cli).not.toHaveBeenCalled()
   await expect(run({ action: 'context', ...target, number: 3 })).rejects.toThrow('outside the assigned')
   expect(cli).toHaveBeenLastCalledWith(['pr', 'for-task', '--tracker-instance-id', id, '--task-id', task])
@@ -56,4 +56,52 @@ it('keeps review evidence on the linked PR and revision and reads a complete UTF
   expect(cli).toHaveBeenLastCalledWith(
     ['pr', 'comments', '--repository-id', repository, '--number', '2', '--limit', '100', '--offset', '0', '--operation-id', task],
   )
+})
+
+it('gives Tester read-only Forge evidence from the accepted candidate commit and job', async () => {
+  const task = '11111111-1111-4111-8111-111111111111'
+  const repository = '22222222-2222-4222-8222-222222222222'
+  const pr = '33333333-3333-4333-8333-333333333333'
+  const pipeline = '44444444-4444-4444-8444-444444444444'
+  const stage = '55555555-5555-4555-8555-555555555555'
+  const job = '66666666-6666-4666-8666-666666666666'
+  const scope: FleetTaskScope = { workflow: 'SDLC-1', tracker: {
+    task_id: task, project_id: pr, tracker_instance_id: pr, agent_id: pr, assignment_id: pr,
+    execution_id: pr, machine_subject: pr, assignment_version: 1,
+  } }
+  const base = 'a'.repeat(40)
+  const head = 'b'.repeat(40)
+  const target = { repository_id: repository, number: 2, base_sha: base, head_sha: head }
+  const response = (value: object) => ({ exit_code: 0, output: JSON.stringify(value) })
+  const details = { pipeline: { id: pipeline, status: 'success' }, plan: { resolved_commit_sha: head },
+    stages: [{ id: stage, pipeline_id: pipeline, jobs: [{ id: job, stage_id: stage }] }] }
+  const candidate = { reviewer: { verdict: 'approved' }, developer: { result_id: task },
+    pulls: [{ repository_id: repository, pull_request_id: pr, head_sha: head }] }
+  let visibleHead = head
+  let pipelineCommit = head
+  const cli = vi.fn(async (options: string[]) => {
+    switch (options[1]) {
+      case 'for-task': return response({ items: [{ id: pr, repository_id: repository, number: 2 }] })
+      case 'review-context': return response({ pull_request_id: pr, base_sha: base, head_sha: visibleHead })
+      case 'checks': return response([{ pipeline_id: pipeline, commit_sha: head, status: 'success' }])
+      case 'show': return response({ ...details, plan: { resolved_commit_sha: pipelineCommit } })
+      case 'list': return response([{ job_id: job, sha256: 'd'.repeat(64) }])
+      default: throw new Error('Unexpected Forge command')
+    }
+  })
+  const run = (args: Parameters<typeof executeForgeReview>[0]) =>
+    executeForgeReview(args, scope, { stage: 'Testing', status: 'InProgress' }, cli, value => value, candidate)
+  await expect(run({ action: 'candidate' })).resolves.toEqual(response({ reviewer: candidate.reviewer, developer: candidate.developer }))
+  await expect(run({ action: 'comment', ...target })).rejects.toThrow('Only the active Reviewer')
+  expect(cli).not.toHaveBeenCalled()
+  await expect(run({ action: 'pipeline', ...target, pipeline_id: job })).rejects.toThrow('candidate check page')
+  await expect(run({ action: 'artifacts', ...target, pipeline_id: pipeline, job_id: stage })).rejects.toThrow('candidate pipeline')
+  expect(cli.mock.calls.some(([options]) => options[0] === 'artifact')).toBe(false)
+  await expect(run({ action: 'artifacts', ...target, pipeline_id: pipeline, job_id: job }))
+    .resolves.toEqual(response([{ job_id: job, sha256: 'd'.repeat(64) }]))
+  expect(cli).toHaveBeenLastCalledWith(['artifact', 'list', '--job', job])
+  pipelineCommit = 'e'.repeat(40)
+  await expect(run({ action: 'pipeline', ...target, pipeline_id: pipeline })).rejects.toThrow('pipeline does not match')
+  visibleHead = 'f'.repeat(40)
+  await expect(run({ action: 'context', ...target })).rejects.toThrow('accepted Developer commit')
 })
