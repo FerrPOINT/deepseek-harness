@@ -36,13 +36,17 @@ const completion = {
   usage: { prompt_tokens: 3, completion_tokens: 6, total_tokens: 9 },
 }
 
-function sdkRequest(text = 'fixture') {
+function sdkRequest(text = 'fixture', extra: Record<string, unknown> = {}) {
   return new Request(request.baseURL + '/chat/completions', {
     method: 'POST',
     headers: { authorization: 'Bearer SDK_SENTINEL' },
     body: JSON.stringify({
-      model: descriptor.model, messages: [{ role: 'user', content: text }], stream: true,
-      stream_options: { include_usage: true },
+      model: descriptor.model, messages: [
+        { role: 'user', content: [{ type: 'text', text }, { type: 'text', text: 'continued' }] },
+        { role: 'assistant', content: 'Fixture history', reasoning_content: 'Raw provider reasoning' },
+      ],
+      stream: true, stream_options: { include_usage: true }, store: false, max_completion_tokens: 65536,
+      ...extra,
     }),
   })
 }
@@ -83,6 +87,13 @@ it('uses Fleet immutable inference custody and returns a pi-compatible completio
     native_run_id: nativeRun, invocation: { model: descriptor.model, stream: false },
   })
   expect(calls[0]?.invocation).not.toHaveProperty('stream_options')
+  expect(calls[0]?.invocation).not.toHaveProperty('max_completion_tokens')
+  expect(calls[0]?.invocation).not.toHaveProperty('max_tokens')
+  expect(calls[0]?.invocation).not.toHaveProperty('store')
+  expect(calls[0]?.invocation.messages).toEqual([
+    { role: 'user', content: 'fixture\n\ncontinued' },
+    { role: 'assistant', content: 'Fixture history' },
+  ])
   expect(calls[0]).toEqual(calls[1])
   expect(new Set(calls.map(call => call.request_id)).size).toBe(3)
 })
@@ -100,6 +111,10 @@ it('rejects unauthorized and changed identities before HTTP and reports a safe c
   expect(() => transport.fetch(request, agent(), { ...boundary, openTurnStartSeq: null })).toThrow()
   const bound = transport.fetch(request, agent(), boundary)
   await expect(bound(new Request('https://unrelated.example.test', { method: 'POST' }))).rejects.toThrow()
+  await expect(bound(sdkRequest('fixture', { store: true }))).rejects.toThrow()
+  await expect(bound(sdkRequest('fixture', { messages: [
+    { role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://image.example.test' } }] },
+  ] }))).rejects.toThrow()
   expect(fetch).not.toHaveBeenCalled()
   const rejected = await bound(sdkRequest())
   expect(rejected.status).toBe(403)

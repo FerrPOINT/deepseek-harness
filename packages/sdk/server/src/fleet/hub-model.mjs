@@ -51,6 +51,35 @@ function completionStream(completion) {
   })
 }
 
+function fleetInvocation(payload, model) {
+  const { stream, stream_options: _streamOptions, store, max_completion_tokens: _completionLimit,
+    max_tokens: _tokenLimit, ...invocation } = payload
+  if (stream !== true || (store !== undefined && store !== false)
+    || invocation.model !== model || !Array.isArray(invocation.messages)) {
+    throw new Error('Invalid Fleet model completion request')
+  }
+  invocation.messages = invocation.messages.map(message => {
+    const { content, ...entry } = message
+    if (Array.isArray(content)) {
+      if (!content.every(block => block?.type === 'text' && typeof block.text === 'string')) {
+        throw new Error('Fleet signed chat requires text content')
+      }
+      entry.content = content.map(block => block.text).join('\n\n')
+    } else {
+      entry.content = content
+    }
+    if (entry.role === 'assistant') {
+      // Hub replays typed provider reasoning. The native session retains the raw text.
+      delete entry.reasoning_content
+      delete entry.reasoning
+      delete entry.reasoning_text
+    }
+    return entry
+  })
+  // The installed Hub profile owns the output budget. pi-ai adds its own default ceiling.
+  return { ...invocation, stream: false }
+}
+
 export function createHubModelTransport(descriptor, credential) {
   const { deploymentId, provider, model, revision, hubCallbackOrigin, researchPolicySha256 } = descriptor
   const { generation, token } = credential
@@ -82,11 +111,7 @@ export function createHubModelTransport(descriptor, credential) {
         if (sdkRequest.url !== modelEndpoint + '/chat/completions' || sdkRequest.method !== 'POST') {
           throw new Error('Unsupported Fleet model request')
         }
-        const { stream, stream_options: _streamOptions, ...invocation } = await sdkRequest.json()
-        if (stream !== true || invocation.model !== model || !Array.isArray(invocation.messages)) {
-          throw new Error('Invalid Fleet model completion request')
-        }
-        invocation.stream = false
+        const invocation = fleetInvocation(await sdkRequest.json(), model)
         const response = await globalThis.fetch(endpoint, {
           method: 'POST',
           redirect: 'error',
