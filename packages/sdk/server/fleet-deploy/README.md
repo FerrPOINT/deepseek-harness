@@ -90,6 +90,11 @@ identity. Shell tools retain the normal credential filtering.
 
 For technical work, `task_tracker` reads the current Tracker lifecycle before starting the stage or proposing a typed result. It checks the assignment and binding against the native run and takes the fence from that readback. The PM retains its Draft start and completion commands. `project_workflow` checks the same assignment before submitting a phase report.
 
+In a technical assignment, call `task_tracker` with `upload_artifact`,
+`file_name`, and the complete text of the report before proposing the result.
+Use the returned `artifact.receipt` in the typed result. The worker checks the
+assignment and checksum, then removes the temporary upload file.
+
 The Developer generation includes Fleet's read-only workspace command policy
 and its SHA-256 digest. The transport exposes the workspace operation only when
 the policy digest and installed tools are verified. The operation requires the

@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto'
+import { mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
@@ -58,6 +62,18 @@ function matchesAssignment(value: unknown, scope: FleetTaskScope, version: 'vers
     && value.machine_subject === scope.tracker.machine_subject && value[version] === scope.tracker.assignment_version
 }
 
+function verifyArtifactReceipt(value: string, scope: FleetTaskScope, fileName: string, bytes: Buffer) {
+  const saved = object(value)
+  const artifact = saved.artifact
+  if (saved.issue_id !== scope.tracker.task_id || saved.file_name !== fileName || saved.size_bytes !== bytes.length
+    || typeof saved.id !== 'string' || !isObject(artifact) || !isObject(artifact.binding) || !isObject(artifact.receipt)
+    || artifact.binding.assignment_id !== scope.tracker.assignment_id || artifact.binding.execution_id !== scope.tracker.execution_id
+    || artifact.receipt.reference !== `tracker-attachment:${saved.id}`
+    || artifact.receipt.sha256 !== createHash('sha256').update(bytes).digest('hex')) {
+    throw new Error('Tracker artifact receipt does not match the assigned task and uploaded bytes')
+  }
+}
+
 function resultText(_: unknown, result: { exit_code: number; output: string }) {
   return [{ type: 'text' as const, text: result.exit_code === 0 ? result.output : `Exit code ${result.exit_code}\n${result.output}` }]
 }
@@ -105,19 +121,55 @@ export function apply(ctx: Context) {
     return { exit_code: exitCode ?? 1, output: redacted }
   }
 
+  async function uploadArtifact(scope: FleetTaskScope, fileName: string | undefined, content: string | undefined, signal: AbortSignal) {
+    if (!fileName || Buffer.byteLength(fileName) > 255 || fileName !== fileName.trim()
+      || /[/\\\p{Cc}]|^\.|\.$|^_+$/u.test(fileName)) {
+      throw new Error('Use a plain artifact file name without a path, control characters, or padding')
+    }
+    if (!content?.trim() || Buffer.byteLength(content) > maxBytes) {
+      throw new Error('Tracker artifact content must be nonempty and fit within 128 KiB')
+    }
+    const bytes = Buffer.from(content)
+    const taskId = scope.tracker.task_id
+    const current = await execute([trackerProgram, 'sdlc', 'context', '--task', taskId], trackerEnv, undefined, signal)
+    if (current.exit_code !== 0) return current
+    const context = object(current.output)
+    if (typeof context.stage !== 'string' || !matchesAssignment(context.assignment, scope, 'version')) {
+      throw new Error('The current Tracker assignment changed')
+    }
+    if (context.stage === 'Draft') throw new Error('Tracker delivery artifacts require a technical assignment')
+
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-tracker-artifact-'))
+    const file = join(directory, fileName)
+    try {
+      await writeFile(file, bytes, { flag: 'wx', mode: 0o600 })
+      signal.throwIfAborted()
+      const saved = await execute([trackerProgram, 'attachment', 'upload', '--issue', taskId, '--file', file],
+        trackerEnv, undefined, signal)
+      if (saved.exit_code === 0) verifyArtifactReceipt(saved.output, scope, fileName, bytes)
+      return saved
+    } finally {
+      await rm(file, { force: true })
+      await rmdir(directory)
+    }
+  }
+
   ctx.tools.register(defineTool({
     name: 'task_tracker',
     description: 'Read or update the Tracker task assigned to this run. Tracker checks assignment and owner permissions.',
     parameters: {
       action: { type: 'string', required: true,
-        enum: [...reads.keys(), ...writes.keys(), 'confirmation'] },
+        enum: [...reads.keys(), ...writes.keys(), 'confirmation', 'upload_artifact'] },
       document: { type: 'string', description: 'JSON CLI request with its operation key. Start uses the current assignment fence. Use complete for PM and propose_result for a technical result.' },
       revision: { type: 'integer', description: 'Requirements revision to use for confirmation read.' },
+      file_name: { type: 'string', description: 'File name for upload_artifact, such as analysis.md.' },
+      content: { type: 'string', description: 'Complete text for upload_artifact. Use its saved artifact receipt in the technical result.' },
     },
     output,
     timeoutMs: 30000,
     async execute(args, exec) {
       const scope = requireScope(exec)
+      if (args.action === 'upload_artifact') return uploadArtifact(scope, args.file_name, args.content, exec.signal)
       const task = ['--task', scope.tracker.task_id]
       const read = reads.get(args.action)
       if (read) return execute([trackerProgram, 'sdlc', ...read, ...task], trackerEnv, undefined, exec.signal)

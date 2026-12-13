@@ -1,4 +1,8 @@
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { ToolDefinition, ToolRegistrationOptions, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { afterEach, expect, it, vi } from 'vitest'
 import { apply } from '../src/fleet/workflow-tools.mjs'
@@ -18,7 +22,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     return () => { tools.delete(tool.name) }
   }
   const text = vi.fn(() => ({ text: '{}', lossy: false }))
-  const spawn = vi.fn(() => ({
+  const spawn = vi.fn((_spec: SubprocessSpawnSpec) => ({
     done: Promise.resolve({ exitCode: 0 }),
     collected: { stdout: { readFrom: text } },
   }))
@@ -132,6 +136,45 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     },
   })
 
+  const artifact = { action: 'upload_artifact', file_name: 'analysis.md', content: '# Analysis\nResult in UTF-8: анализ\n' }
+  const hash = createHash('sha256').update(artifact.content).digest('hex')
+  const artifactId = '88888888-8888-4888-8888-888888888888'
+  const saved = {
+    id: artifactId, issue_id: scope.tracker.task_id, file_name: artifact.file_name,
+    size_bytes: Buffer.byteLength(artifact.content),
+    artifact: {
+      binding: { assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id, role: 'analyst' },
+      receipt: { reference: 'tracker-attachment:' + artifactId, sha256: hash },
+    },
+  }
+  spawn.mockClear()
+  await expect(tracker.tool.execute(artifact, run(false))).rejects.toThrow('No Fleet task assignment')
+  await expect(tracker.tool.execute({ ...artifact, file_name: '../analysis.md' }, run(true))).rejects.toThrow('artifact file name')
+  await expect(tracker.tool.execute({ ...artifact, file_name: 'analysis.md.' }, run(true))).rejects.toThrow('artifact file name')
+  await expect(tracker.tool.execute({ ...artifact, content: 'я'.repeat(65_537) }, run(true))).rejects.toThrow('artifact content')
+  expect(spawn).not.toHaveBeenCalled()
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(saved), lossy: false })
+  let temporaryFile = ''
+  spawn.mockImplementationOnce(spawn.getMockImplementation()!)
+    .mockImplementationOnce(({ argv, env }) => {
+      temporaryFile = argv.at(-1)!
+      expect(argv.slice(0, -1)).toEqual(['/usr/local/bin/task-tracker', 'attachment', 'upload',
+        '--issue', scope.tracker.task_id, '--file'])
+      expect(env).toEqual({ TASKTRACKER_TOKEN: trackerToken })
+      expect(basename(temporaryFile)).toBe(artifact.file_name)
+      expect(readFileSync(temporaryFile, 'utf8')).toBe(artifact.content)
+      return { done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: text } } }
+    })
+  await expect(tracker.tool.execute(artifact, run(true))).resolves.toEqual({ exit_code: 0, output: JSON.stringify(saved) })
+  expect(existsSync(dirname(temporaryFile))).toBe(false)
+
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ ...saved, issue_id: 'other-task' }), lossy: false })
+  await expect(tracker.tool.execute(artifact, run(true))).rejects.toThrow('Tracker artifact receipt')
+  const wrongUpload = spawn.mock.lastCall![0].argv.at(-1)!
+  expect(existsSync(dirname(wrongUpload))).toBe(false)
+
   delivery.receipt.assignment.fencing_token = 8
   spawn.mockClear()
   text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
@@ -139,4 +182,8 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   await expect(tracker.tool.execute({ action: 'start', document: '{"idempotency_key":"stale-start"}' }, run(true)))
     .rejects.toThrow('The current Tracker delivery assignment or binding changed')
   expect(spawn).toHaveBeenCalledTimes(2)
+  spawn.mockClear()
+  text.mockReturnValueOnce({ text: JSON.stringify({ ...current, assignment: { ...current.assignment, version: 8 } }), lossy: false })
+  await expect(tracker.tool.execute(artifact, run(true))).rejects.toThrow('Tracker assignment changed')
+  expect(spawn).toHaveBeenCalledTimes(1)
 })
