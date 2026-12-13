@@ -10,8 +10,9 @@ Pass the recorded source revision as the image build argument. Supply the
 export of the `fleet-cli-validated` target from the accepted Linux AMD64 Base
 build as `fleet-cli-source`. The target supplies the Tracker, Forge, Wiki and
 Workflow binaries. The DSH image installs their Debian runtime
-dependencies and `jq` for the Tracker skill's JSON commands. It checks all five
-commands with networking disabled. Record the
+dependencies and `jq` for the Tracker skill's JSON commands. It checks CLI
+availability, Tracker attachment pagination and decomposition, and Workflow
+background support with networking disabled. Record the
 source revision and digest of the CLI artifact in the DSH build receipt.
 [Base Fleet CLI build](https://github.com/FerrPOINT/services-base/blob/main/deploy/FLEET_HERMES.md)
 
@@ -94,6 +95,8 @@ In a technical assignment, call `task_tracker` with `upload_artifact`,
 `file_name`, and the complete text of the report before proposing the result.
 Use the returned `artifact.receipt` in the typed result. The worker checks the
 assignment and checksum, then removes the temporary upload file.
+
+Use `previous_result` to read the accepted predecessor from the current assignment. Use `read_artifact` with that result's attachment reference and SHA-256 to read a sealed UTF-8 report. An Architect saves the plan with `save_decomposition` and reads the saved revision with `decomposition_revision`. After an uncertain save, use `decomposition_operation` with the original operation key before retrying.
 
 The Developer generation includes Fleet's read-only workspace command policy
 and its SHA-256 digest. The transport exposes the workspace operation only when

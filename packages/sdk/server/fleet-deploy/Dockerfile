@@ -31,6 +31,9 @@ ENV PATH="/app/node_modules/.bin:${PATH}" \
     HOME=/data
 USER node
 RUN --network=none task-tracker --help >/dev/null \
+    && task-tracker attachment list --help | grep -F -- '--offset' >/dev/null \
+    && task-tracker attachment list --help | grep -F -- '--limit' >/dev/null \
+    && task-tracker decomposition save --help >/dev/null \
     && cicd-cli --help >/dev/null \
     && wiki --help >/dev/null \
     && project-workflow --version >/dev/null \

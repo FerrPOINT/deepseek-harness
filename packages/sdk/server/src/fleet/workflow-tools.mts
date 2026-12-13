@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -16,6 +16,10 @@ export const inject = ['tools', 'subprocess']
 const trackerProgram = '/usr/local/bin/task-tracker'
 const workflowProgram = '/usr/local/bin/project-workflow'
 const maxBytes = 128 * 1024
+const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
+const uuidPattern = new RegExp(`^${uuid}$`)
+const attachmentReference = new RegExp(`^tracker-attachment:(${uuid})$`)
+const sha256Pattern = /^[a-f0-9]{64}$/
 const reads = new Map([
   ['context', ['context']], ['input', ['input']], ['questions', ['questions']],
   ['requirements', ['requirements']], ['discussion', ['discussion', 'read']], ['lifecycle', ['lifecycle']],
@@ -62,6 +66,25 @@ function matchesAssignment(value: unknown, scope: FleetTaskScope, version: 'vers
     && value.machine_subject === scope.tracker.machine_subject && value[version] === scope.tracker.assignment_version
 }
 
+function currentContext(value: string, scope: FleetTaskScope) {
+  const context = object(value)
+  if (typeof context.stage !== 'string' || !matchesAssignment(context.assignment, scope, 'version')) {
+    throw new Error('The current Tracker assignment changed')
+  }
+  return context
+}
+
+async function withArtifactFile<T>(name: string, use: (file: string) => Promise<T>): Promise<T> {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-tracker-artifact-'))
+  const file = join(directory, name)
+  try {
+    return await use(file)
+  } finally {
+    await rm(file, { force: true })
+    await rmdir(directory)
+  }
+}
+
 function verifyArtifactReceipt(value: string, scope: FleetTaskScope, fileName: string, bytes: Buffer) {
   const saved = object(value)
   const artifact = saved.artifact
@@ -97,6 +120,8 @@ export function apply(ctx: Context) {
   }
   const trackerEnv = { TASKTRACKER_TOKEN }
   const workflowEnv = { PROJECT_WORKFLOW_API_TOKEN, PROJECT_WORKFLOW_MODE: 'platform' }
+  const redact = (value: string) => value.replaceAll(trackerEnv.TASKTRACKER_TOKEN, '[credential]')
+    .replaceAll(workflowEnv.PROJECT_WORKFLOW_API_TOKEN, '[credential]')
   const when = ({ agent }: ToolActivationContext) => scopeFor(agent, FLEET_AGENT_ID) !== undefined
   const requireScope = ({ agent }: ToolRunContext) => {
     const scope = scopeFor(agent, FLEET_AGENT_ID)
@@ -116,10 +141,11 @@ export function apply(ctx: Context) {
     const stream = (exitCode === 0 ? handle.collected.stdout : handle.collected.stderr)?.readFrom(0)
     if (stream?.lossy) throw new Error('Workflow CLI output is too large')
     const text = stream?.text.trim() || 'The command returned no output'
-    const redacted = text.replaceAll(trackerEnv.TASKTRACKER_TOKEN, '[credential]')
-      .replaceAll(workflowEnv.PROJECT_WORKFLOW_API_TOKEN, '[credential]')
-    return { exit_code: exitCode ?? 1, output: redacted }
+    return { exit_code: exitCode ?? 1, output: redact(text) }
   }
+
+  const readContext = (scope: FleetTaskScope, signal: AbortSignal) =>
+    execute([trackerProgram, 'sdlc', 'context', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
 
   async function uploadArtifact(scope: FleetTaskScope, fileName: string | undefined, content: string | undefined, signal: AbortSignal) {
     if (!fileName || Buffer.byteLength(fileName) > 255 || fileName !== fileName.trim()
@@ -131,27 +157,96 @@ export function apply(ctx: Context) {
     }
     const bytes = Buffer.from(content)
     const taskId = scope.tracker.task_id
-    const current = await execute([trackerProgram, 'sdlc', 'context', '--task', taskId], trackerEnv, undefined, signal)
+    const current = await readContext(scope, signal)
     if (current.exit_code !== 0) return current
-    const context = object(current.output)
-    if (typeof context.stage !== 'string' || !matchesAssignment(context.assignment, scope, 'version')) {
-      throw new Error('The current Tracker assignment changed')
-    }
+    const context = currentContext(current.output, scope)
     if (context.stage === 'Draft') throw new Error('Tracker delivery artifacts require a technical assignment')
 
-    const directory = await mkdtemp(join(tmpdir(), 'dsh-tracker-artifact-'))
-    const file = join(directory, fileName)
-    try {
+    return withArtifactFile(fileName, async file => {
       await writeFile(file, bytes, { flag: 'wx', mode: 0o600 })
       signal.throwIfAborted()
       const saved = await execute([trackerProgram, 'attachment', 'upload', '--issue', taskId, '--file', file],
         trackerEnv, undefined, signal)
       if (saved.exit_code === 0) verifyArtifactReceipt(saved.output, scope, fileName, bytes)
       return saved
-    } finally {
-      await rm(file, { force: true })
-      await rmdir(directory)
+    })
+  }
+
+  async function previousResult(scope: FleetTaskScope, signal: AbortSignal) {
+    const current = await readContext(scope, signal)
+    if (current.exit_code !== 0) return current
+    const result = currentContext(current.output, scope).previous_result_id
+    if (typeof result !== 'string' || !uuidPattern.test(result)) throw new Error('No accepted predecessor result for this assignment')
+    const saved = await execute([trackerProgram, 'sdlc', 'result', 'read', '--task', scope.tracker.task_id, '--result', result],
+      trackerEnv, undefined, signal)
+    if (saved.exit_code === 0) {
+      const readback = object(saved.output)
+      if (readback.task_id !== scope.tracker.task_id || readback.result_id !== result) {
+        throw new Error('Tracker predecessor receipt does not match the assigned task')
+      }
     }
+    return saved
+  }
+
+  async function readArtifact(scope: FleetTaskScope, reference: string | undefined, sha256: string | undefined, signal: AbortSignal) {
+    const id = reference?.match(attachmentReference)?.[1]
+    if (!id || !sha256 || !sha256Pattern.test(sha256)) throw new Error('Use the exact Tracker attachment reference and SHA-256')
+    const taskId = scope.tracker.task_id
+    const current = await readContext(scope, signal)
+    if (current.exit_code !== 0) return current
+    currentContext(current.output, scope)
+    let offset = 0
+    let total: number
+    do {
+      const listed = await execute([trackerProgram, 'attachment', 'list', '--issue', taskId, '--limit', '50', '--offset', String(offset)],
+        trackerEnv, undefined, signal)
+      if (listed.exit_code !== 0) return listed
+      const page = object(listed.output)
+      if (!Array.isArray(page.attachments) || typeof page.total !== 'number' || !Number.isSafeInteger(page.total) || page.total < 0) {
+        throw new Error('Tracker attachment listing is invalid')
+      }
+      const attachments: unknown[] = page.attachments
+      const attachment = attachments.find((item): item is Record<string, unknown> => isObject(item) && item.id === id)
+      if (attachment !== undefined) {
+        const seal: unknown = attachment.artifact
+        if (attachment.issue_id !== taskId || !isObject(seal) || !isObject(seal.receipt)
+          || seal.receipt.reference !== reference || seal.receipt.sha256 !== sha256) {
+          throw new Error('Tracker attachment receipt does not match the assigned task and requested artifact')
+        }
+        const { size_bytes: size, content_type: contentType } = attachment
+        if (!positiveInteger(size) || size > maxBytes || typeof contentType !== 'string'
+          || !(contentType.startsWith('text/') || contentType === 'application/json')) {
+          throw new Error('Read a UTF-8 Tracker attachment of up to 128 KiB')
+        }
+        return withArtifactFile('attachment', async file => {
+          const downloaded = await execute([trackerProgram, 'attachment', 'download', id, '--out', file],
+            trackerEnv, undefined, signal)
+          if (downloaded.exit_code !== 0) return downloaded
+          if ((await stat(file)).size !== size) throw new Error('Tracker attachment size differs from its receipt')
+          const bytes = await readFile(file, { signal })
+          if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('Tracker attachment checksum differs from its receipt')
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+          return { exit_code: 0, output: redact(text) }
+        })
+      }
+      total = page.total
+      if (!attachments.length) break
+      offset += attachments.length
+    } while (offset < total)
+    throw new Error('Tracker attachment is unavailable in this assignment')
+  }
+
+  async function saveDecomposition(scope: FleetTaskScope, document: string | undefined, signal: AbortSignal) {
+    if (typeof document !== 'string') throw new Error('Use a decomposition JSON command with its original operation key and expected revision')
+    const body = object(document)
+    const current = await readContext(scope, signal)
+    if (current.exit_code !== 0) return current
+    if (currentContext(current.output, scope).stage !== 'Architecture') {
+      throw new Error('Saving decomposition requires the current Architecture assignment')
+    }
+    body.fence = fence(scope)
+    return execute([trackerProgram, 'decomposition', 'save', '--task', scope.tracker.task_id, '--from-file', '-'],
+      trackerEnv, JSON.stringify(body), signal)
   }
 
   ctx.tools.register(defineTool({
@@ -159,9 +254,13 @@ export function apply(ctx: Context) {
     description: 'Read or update the Tracker task assigned to this run. Tracker checks assignment and owner permissions.',
     parameters: {
       action: { type: 'string', required: true,
-        enum: [...reads.keys(), ...writes.keys(), 'confirmation', 'upload_artifact'] },
+        enum: [...reads.keys(), ...writes.keys(), 'confirmation', 'upload_artifact', 'previous_result', 'read_artifact',
+          'read_decomposition', 'save_decomposition', 'decomposition_operation', 'decomposition_revision'] },
       document: { type: 'string', description: 'JSON CLI request with its operation key. Start uses the current assignment fence. Use complete for PM and propose_result for a technical result.' },
-      revision: { type: 'integer', description: 'Requirements revision to use for confirmation read.' },
+      revision: { type: 'integer', description: 'Exact requirements or decomposition revision to read.' },
+      operation_key: { type: 'string', description: 'Original save key for decomposition_operation.' },
+      artifact_reference: { type: 'string', description: 'Tracker attachment reference from the accepted result or the upload receipt.' },
+      artifact_sha256: { type: 'string', description: 'SHA-256 from the same Tracker attachment receipt.' },
       file_name: { type: 'string', description: 'File name for upload_artifact, such as analysis.md.' },
       content: { type: 'string', description: 'Complete text for upload_artifact. Use its saved artifact receipt in the technical result.' },
     },
@@ -170,7 +269,21 @@ export function apply(ctx: Context) {
     async execute(args, exec) {
       const scope = requireScope(exec)
       if (args.action === 'upload_artifact') return uploadArtifact(scope, args.file_name, args.content, exec.signal)
+      if (args.action === 'previous_result') return previousResult(scope, exec.signal)
+      if (args.action === 'read_artifact') return readArtifact(scope, args.artifact_reference, args.artifact_sha256, exec.signal)
+      if (args.action === 'save_decomposition') return saveDecomposition(scope, args.document, exec.signal)
       const task = ['--task', scope.tracker.task_id]
+      if (args.action === 'read_decomposition') {
+        return execute([trackerProgram, 'decomposition', 'read', ...task], trackerEnv, undefined, exec.signal)
+      }
+      if (args.action === 'decomposition_operation' && args.operation_key) {
+        return execute([trackerProgram, 'decomposition', 'operation', ...task, `--key=${args.operation_key}`],
+          trackerEnv, undefined, exec.signal)
+      }
+      if (args.action === 'decomposition_revision' && positiveInteger(args.revision)) {
+        return execute([trackerProgram, 'decomposition', 'revision', ...task, '--revision', String(args.revision)],
+          trackerEnv, undefined, exec.signal)
+      }
       const read = reads.get(args.action)
       if (read) return execute([trackerProgram, 'sdlc', ...read, ...task], trackerEnv, undefined, exec.signal)
       if (args.action === 'confirmation' && positiveInteger(args.revision)) {
@@ -181,12 +294,9 @@ export function apply(ctx: Context) {
       if (!write || typeof args.document !== 'string') throw new Error('An exact Tracker write document is required')
       const body = object(args.document)
       if (args.action === 'start' || args.action === 'propose_result') {
-        const current = await execute([trackerProgram, 'sdlc', 'context', ...task], trackerEnv, undefined, exec.signal)
+        const current = await readContext(scope, exec.signal)
         if (current.exit_code !== 0) return current
-        const context = object(current.output)
-        if (typeof context.stage !== 'string' || !matchesAssignment(context.assignment, scope, 'version')) {
-          throw new Error('The current Tracker assignment changed')
-        }
+        const context = currentContext(current.output, scope)
         if (context.stage === 'Draft') {
           if (args.action === 'propose_result') throw new Error('A PM run must use complete')
           body.fence = { kind: 'pm', ...fence(scope) }
@@ -239,15 +349,12 @@ export function apply(ctx: Context) {
         if (!positiveInteger(args.expected_version) || !args.operation_key) {
           throw new Error('Workflow reports require the exact phase version and operation key')
         }
-        const current = await execute([trackerProgram, 'sdlc', 'context', '--task', scope.tracker.task_id],
-          trackerEnv, undefined, exec.signal)
+        const current = await readContext(scope, exec.signal)
         if (current.exit_code !== 0) return current
-        if (!matchesAssignment(object(current.output).assignment, scope, 'version')) {
-          throw new Error('The current Tracker assignment changed')
-        }
+        currentContext(current.output, scope)
         options.push('--report', '-', `--operation-key=${args.operation_key}`, `--expected-version=${args.expected_version}`)
         if (args.requirements_revision !== undefined || args.requirements_sha256 !== undefined) {
-          if (!positiveInteger(args.requirements_revision) || !/^[a-f0-9]{64}$/.test(args.requirements_sha256 ?? '')) {
+          if (!positiveInteger(args.requirements_revision) || !sha256Pattern.test(args.requirements_sha256 ?? '')) {
             throw new Error('Owner confirmation requires the saved requirements revision and hash')
           }
           options.push(`--requirements-revision=${args.requirements_revision}`, `--requirements-sha256=${args.requirements_sha256}`)

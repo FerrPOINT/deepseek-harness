@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
@@ -141,7 +141,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const artifactId = '88888888-8888-4888-8888-888888888888'
   const saved = {
     id: artifactId, issue_id: scope.tracker.task_id, file_name: artifact.file_name,
-    size_bytes: Buffer.byteLength(artifact.content),
+    content_type: 'text/markdown', size_bytes: Buffer.byteLength(artifact.content),
     artifact: {
       binding: { assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id, role: 'analyst' },
       receipt: { reference: 'tracker-attachment:' + artifactId, sha256: hash },
@@ -174,6 +174,85 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   await expect(tracker.tool.execute(artifact, run(true))).rejects.toThrow('Tracker artifact receipt')
   const wrongUpload = spawn.mock.lastCall![0].argv.at(-1)!
   expect(existsSync(dirname(wrongUpload))).toBe(false)
+
+  const previousId = '99999999-9999-4999-8999-999999999999'
+  const architecture = { ...current, stage: 'Architecture', previous_result_id: previousId }
+  const accept = {
+    result_id: previousId, task_id: scope.tracker.task_id, output: { analysis: saved.artifact.receipt },
+  }
+  const planContent = { source: { analysis_result_id: previousId }, overview: 'Architecture', sections: [] }
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ action: 'previous_result' }, run(false))).rejects.toThrow('No Fleet task assignment')
+  expect(spawn).not.toHaveBeenCalled()
+  text.mockReturnValueOnce({ text: JSON.stringify(architecture), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(accept), lossy: false })
+  await expect(tracker.tool.execute({ action: 'previous_result' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(accept) })
+  expect(spawn.mock.lastCall![0].argv).toEqual(['/usr/local/bin/task-tracker', 'sdlc', 'result', 'read',
+    '--task', scope.tracker.task_id, '--result', previousId])
+
+  const artifactRead = {
+    action: 'read_artifact', artifact_reference: saved.artifact.receipt.reference, artifact_sha256: hash,
+  }
+  text.mockReturnValueOnce({ text: JSON.stringify(architecture), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ attachments: [{ id: 'another' }], total: 2 }), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ attachments: [saved], total: 2 }), lossy: false })
+    .mockReturnValueOnce({ text: '{}', lossy: false })
+  const originalSpawn = spawn.getMockImplementation()!
+  spawn.mockClear().mockImplementationOnce(originalSpawn).mockImplementationOnce(originalSpawn).mockImplementationOnce(originalSpawn)
+    .mockImplementationOnce((spec) => {
+      temporaryFile = spec.argv.at(-1)!
+      expect(spec.argv.slice(0, -1)).toEqual(['/usr/local/bin/task-tracker', 'attachment', 'download', artifactId, '--out'])
+      expect(spec.env).toEqual({ TASKTRACKER_TOKEN: trackerToken })
+      writeFileSync(temporaryFile, artifact.content)
+      return originalSpawn(spec)
+    })
+  await expect(tracker.tool.execute(artifactRead, run(true))).resolves.toEqual({ exit_code: 0, output: artifact.content })
+  expect(existsSync(dirname(temporaryFile))).toBe(false)
+  expect(spawn.mock.calls.slice(1, 3).map(([spec]) => spec.argv)).toEqual([0, 1].map(offset =>
+    ['/usr/local/bin/task-tracker', 'attachment', 'list', '--issue', scope.tracker.task_id, '--limit', '50', '--offset', String(offset)]))
+
+  text.mockReturnValueOnce({ text: JSON.stringify(architecture), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ attachments: [{ ...saved, issue_id: 'other-task' }], total: 1 }), lossy: false })
+  spawn.mockClear()
+  await expect(tracker.tool.execute(artifactRead, run(true))).rejects.toThrow('Tracker attachment receipt')
+  expect(spawn).toHaveBeenCalledTimes(2)
+  text.mockReturnValueOnce({ text: JSON.stringify(architecture), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ attachments: [saved], total: 1 }), lossy: false })
+    .mockReturnValueOnce({ text: '{}', lossy: false })
+  spawn.mockImplementationOnce(originalSpawn).mockImplementationOnce(originalSpawn).mockImplementationOnce((spec) => {
+    temporaryFile = spec.argv.at(-1)!
+    writeFileSync(temporaryFile, artifact.content.replace('Analysis', 'Mismatch'))
+    return originalSpawn(spec)
+  })
+  await expect(tracker.tool.execute(artifactRead, run(true))).rejects.toThrow('Tracker attachment checksum')
+  expect(existsSync(dirname(temporaryFile))).toBe(false)
+
+  await tracker.tool.execute({ action: 'read_decomposition' }, run(true))
+  expect(spawn.mock.lastCall![0].argv).toEqual(['/usr/local/bin/task-tracker', 'decomposition', 'read', '--task', scope.tracker.task_id])
+  const plan = { expected_revision: 3, idempotency_key: 'reuse-original-key', reason: 'Record design', content: planContent }
+  text.mockReturnValueOnce({ text: JSON.stringify(architecture), lossy: false })
+  await tracker.tool.execute({ action: 'save_decomposition', document: JSON.stringify({ ...plan, fence: { agent_id: 'foreign' } }) }, run(true))
+  const save = spawn.mock.lastCall as unknown as typeof start
+  expect(save[0].argv).toEqual(['/usr/local/bin/task-tracker', 'decomposition', 'save',
+    '--task', scope.tracker.task_id, '--from-file', '-'])
+  expect(JSON.parse(save[0].stdio.stdin.data)).toEqual({
+    ...plan,
+    fence: {
+      assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id, agent_id: agentId, assignment_version: 7,
+    },
+  })
+  await tracker.tool.execute({ action: 'decomposition_operation', operation_key: plan.idempotency_key }, run(true))
+  expect(spawn.mock.lastCall![0].argv).toEqual(['/usr/local/bin/task-tracker', 'decomposition', 'operation',
+    '--task', scope.tracker.task_id, `--key=${plan.idempotency_key}`])
+  await tracker.tool.execute({ action: 'decomposition_revision', revision: 4 }, run(true))
+  expect(spawn.mock.lastCall![0].argv).toEqual(['/usr/local/bin/task-tracker', 'decomposition', 'revision',
+    '--task', scope.tracker.task_id, '--revision', '4'])
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ action: 'save_decomposition', document: JSON.stringify(plan) }, run(true)))
+    .rejects.toThrow('Architecture assignment')
+  expect(spawn).toHaveBeenCalledTimes(1)
 
   delivery.receipt.assignment.fencing_token = 8
   spawn.mockClear()
