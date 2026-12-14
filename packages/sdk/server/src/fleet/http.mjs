@@ -2,11 +2,14 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { setTimeout } from 'node:timers/promises'
+import { fleetResearchRun, fleetTaskScope } from './task-scope.mjs'
 
 const id = /^[a-zA-Z0-9_:.@/-]{1,255}$/
 const digest = /^[a-f0-9]{64}$/
 const runPath = /^\/v1\/runs\/(fleet-run-[a-f0-9]{64})(?:\/(events|stop|steer|approval|question))?$/
 const revisionHeader = 'x-dsh-deployment-revision'
+const runFields = new Set(['session_id', 'input', 'model', 'provider', 'workflow_task', 'tracker_task'])
+const workspaceEndpoint = { method: 'POST', path: '/internal/v1/fleet/workspace-command' }
 const active = new Set(['queued', 'running'])
 const statuses = new Set([...active, 'completed', 'failed', 'cancelled', 'interrupted'])
 const endpoints = {
@@ -36,13 +39,13 @@ function json(response, status, value, headers) {
   response.end(JSON.stringify(value))
 }
 
-async function readRequest(request) {
+async function readRequest(request, limit = 2 * 1024 * 1024) {
   check(request.headers['content-type'] === 'application/json', 415, 'Expected JSON content')
   const chunks = []
   let size = 0
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.byteLength
-    check(size <= 2 * 1024 * 1024, 413, 'Run request is too large')
+    check(size <= limit, 413, 'Run request is too large')
     chunks.push(chunk)
   }
   const body = Buffer.concat(chunks)
@@ -56,12 +59,15 @@ async function readRequest(request) {
   return { value, requestHash: createHash('sha256').update(body).digest('hex') }
 }
 
-function capability({ deploymentId, revision }) {
+function capability({ deploymentId, revision, workflowProof, workflowTools, workspaceCommand, researchPolicySha256, signedHubCallback }) {
   return {
     object: 'dsh.api_server.capabilities',
     platform: 'dsh',
     deployment_id: deploymentId,
     deployment_revision: revision,
+    ...(workflowProof === undefined ? {} : { workflow_environment_sha256: workflowProof }),
+    ...(workspaceCommand ? { workspace_command_sha256: workspaceCommand.sha256 } : {}),
+    ...(researchPolicySha256 === undefined ? {} : { research_policy_sha256: researchPolicySha256 }),
     auth: { type: 'bearer', required: true },
     runtime: { mode: 'server_agent', tool_execution: 'server', split_runtime: false },
     features: {
@@ -77,8 +83,12 @@ function capability({ deploymentId, revision }) {
       approval_events: true,
       run_question_response: true,
       question_events: true,
+      ...(workflowTools === true ? { workflow_task_binding: true } : {}),
+      ...(workspaceCommand ? { workspace_command: true } : {}),
+      ...(researchPolicySha256 === undefined ? {} : { background_run_binding: true }),
+      ...(signedHubCallback === true ? { signed_hub_callback: true } : {}),
     },
-    endpoints,
+    endpoints: workspaceCommand ? { ...endpoints, workspace_command: workspaceEndpoint } : endpoints,
   }
 }
 
@@ -104,6 +114,7 @@ function runView(run) {
     ...(approvals.length === 0 ? {} : { approval: approvals[0], approvals }),
     ...(questions.length === 0 ? {} : { questions }),
     output: run.output,
+    ...(run.error === undefined ? {} : { error: run.error }),
     completed: run.status === 'completed',
     partial: run.status !== 'completed' && run.output !== '',
     interrupted: run.status === 'interrupted',
@@ -201,7 +212,18 @@ export function fleetHttpServer(config, peer, isReady) {
     const { session_id: sessionId, input } = value
     check(typeof sessionId === 'string' && id.test(sessionId) && typeof input === 'string'
       && input.trim() !== '' && Buffer.byteLength(input) <= 1024 * 1024, 400, 'Invalid Fleet input or session')
-    const params = { key, input, sessionId, deploymentId, revision: requestedRevision, requestHash }
+    let taskScope, researchRun
+    try {
+      taskScope = fleetTaskScope(value.workflow_task, value.tracker_task, deploymentId)
+      researchRun = fleetResearchRun(sessionId, deploymentId)
+    } catch {
+      throw new HttpError(422, 'Invalid Fleet run scope')
+    }
+    check(researchRun === undefined || taskScope === undefined, 422, 'Conflicting Fleet run scopes')
+    const params = {
+      key, input, sessionId, deploymentId, revision: requestedRevision, requestHash,
+      ...(taskScope === undefined ? {} : { workflow_task: taskScope.workflow, tracker_task: taskScope.tracker }),
+    }
 
     // Resolve an already accepted request before checking new-submission configuration.
     const existing = await rpc('lookup', params, signal)
@@ -210,8 +232,9 @@ export function fleetHttpServer(config, peer, isReady) {
     const alreadyAccepted = existing.kind === 'accepted'
     if (!alreadyAccepted) {
       check(requestedRevision === revision, 409, 'DSH configuration changed')
-      const allowed = new Set(['session_id', 'input', 'model', 'provider'])
-      check(Object.keys(value).every(field => allowed.has(field))
+      check(Object.keys(value).every(field => runFields.has(field))
+        && (taskScope === undefined || config.workflowTools === true)
+        && (researchRun === undefined || config.researchPolicySha256 !== undefined)
         && (value.model === undefined || value.model === model)
         && (value.provider === undefined || value.provider === provider), 422,
       'Run configuration differs from the configured DSH deployment')
@@ -279,6 +302,13 @@ export function fleetHttpServer(config, peer, isReady) {
       if (method === 'GET' && path === '/v1/capabilities') return json(response, 200, cap)
       if (method === 'POST' && (path === '/v1/runs' || path === '/v1/runs/lookup')) {
         return await admission(request, response, path.endsWith('/lookup'), signal)
+      }
+      if (method === workspaceEndpoint.method && path === workspaceEndpoint.path && config.workspaceCommand) {
+        check(request.headers[revisionHeader] === revision, 409, 'Original DSH configuration is required')
+        const { value } = await readRequest(request, 16_384)
+        const result = await config.workspaceCommand.execute(value, signal)
+        if (result.status !== 200) throw new HttpError(result.status, 'Workspace command rejected')
+        return json(response, 200, { stdout: result.stdout })
       }
       const matches = runPath.exec(path)
       check(matches !== null, 404, 'Unknown endpoint')

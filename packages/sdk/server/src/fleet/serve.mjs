@@ -1,9 +1,14 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { constants } from 'node:fs'
+import { access, readFile } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { fleetHttpServer } from './http.mjs'
+import { workflowEnvironmentProof } from './workflow-env.mjs'
+import { prepareWorkspaceCommand } from './workspace-command.mjs'
 
 async function main(configPath) {
   const config = JSON.parse(await readFile(configPath, 'utf8'))
@@ -17,11 +22,44 @@ async function main(configPath) {
   const token = (await readFile(tokenFile, 'utf8')).trim()
   let ready = false
   let shuttingDown = false
-  const server = fleetHttpServer({ ...config, token }, {
+  const env = { ...process.env }
+  const workflowProof = workflowEnvironmentProof(config.workflowEnvKeys, env, token, config.revision)
+  const workflowTools = workflowProof !== undefined
+    && env.FLEET_AGENT_ID === config.deploymentId && env.FLEET_CLI_PROTOCOL === 'configured-cli-v1'
+    && config.workflowEnvKeys.includes('TASKTRACKER_TOKEN') && config.workflowEnvKeys.includes('PROJECT_WORKFLOW_API_TOKEN')
+  const workspaceCommand = await prepareWorkspaceCommand(config, env, workflowTools)
+  const researchPolicySha256 = config.researchPolicySha256
+  const signedHubCallback = config.hubCallbackOrigin !== undefined
+  const workerPatches = [...patches]
+  if (workflowTools) workerPatches.push(fileURLToPath(new URL('./workflow-tools.patch.yml', import.meta.url)))
+  if (signedHubCallback) workerPatches.push(fileURLToPath(new URL('./hub-model.patch.yml', import.meta.url)))
+  if (researchPolicySha256 !== undefined) {
+    const required = ['FLEET_AGENT_ID', 'FLEET_CLI_PROTOCOL', 'PROJECT_WORKFLOW_NAMESPACE_ID',
+      'PROJECT_WORKFLOW_URL', 'PROJECT_WORKFLOW_API_TOKEN', 'CICD_API_URL', 'CICD_API_TOKEN',
+      'PDLC_FLEET_CONTROL_URL', 'PDLC_FLEET_CONTROL_TOKEN']
+    const allowed = new Set([...required, 'PDLC_CLI_TRUSTED_HTTP_ORIGINS'])
+    if (typeof researchPolicySha256 !== 'string' || !/^[a-f0-9]{64}$/.test(researchPolicySha256)
+      || workflowProof === undefined || workflowTools || env.FLEET_AGENT_ID !== config.deploymentId
+      || env.FLEET_CLI_PROTOCOL !== 'configured-cli-v1' || !required.every(key => config.workflowEnvKeys.includes(key))
+      || !config.workflowEnvKeys.every(key => allowed.has(key))) {
+      throw new Error('Invalid Fleet research configuration')
+    }
+    const policy = await readFile('/etc/dsh/research-command.py')
+    if (createHash('sha256').update(policy).digest('hex') !== researchPolicySha256) {
+      throw new Error('Fleet research policy digest does not match the deployment')
+    }
+    await Promise.all(['/usr/bin/python3', '/usr/local/bin/project-workflow', '/usr/local/bin/cicd-cli',
+      '/usr/local/bin/fleet-control'].map(path => access(path, constants.X_OK)))
+    workerPatches.push(fileURLToPath(new URL('./research-tool.patch.yml', import.meta.url)))
+  }
+  const server = fleetHttpServer({
+    ...config, token, workflowProof, workflowTools, workspaceCommand, researchPolicySha256, signedHubCallback,
+  }, {
     request: (...args) => peer.request(...args),
   }, () => ready)
-  const worker = spawn('dsh', ['--profile', 'sdk', ...patches.flatMap(path => ['--patch', path])], {
+  const worker = spawn('dsh', ['--profile', 'sdk', ...workerPatches.flatMap(path => ['--patch', path])], {
     cwd,
+    env,
     stdio: ['pipe', 'pipe', 'inherit'],
   })
   const peer = new JsonRpcLineTransport(worker.stdout, worker.stdin)
@@ -49,12 +87,21 @@ async function main(configPath) {
   })
   try {
     await once(worker, 'spawn')
+    const startup = AbortSignal.timeout(60_000)
     const result = await peer.request('initialize', {
       cwd, provider, model, approvalRequests: true, capabilities: { userQuestions: true },
-    }, AbortSignal.timeout(30000))
+    }, startup)
     if (result.serverInfo?.name !== 'deepseek-harness-sdk-runtime') throw new Error('Wrong SDK worker')
-    const transport = await peer.request('fleet/run/ready', {}, AbortSignal.timeout(3000))
+    const transport = await peer.request('fleet/run/ready', {}, startup)
     if (transport.kind !== 'ready') throw new Error('Worker has no durable Fleet run store')
+    if (workflowTools && transport.workflowTools !== true) throw new Error('Worker did not register the Fleet Workflow tools')
+    if (researchPolicySha256 !== undefined && transport.researchTools !== true) {
+      throw new Error('Worker did not register the Fleet research tool')
+    }
+    if (signedHubCallback && (transport.signedHubModel?.provider !== provider
+      || transport.signedHubModel?.model !== model)) {
+      throw new Error('Worker did not register the Fleet signed model')
+    }
     ready = true
     server.listen(port, '0.0.0.0')
     await once(server, 'listening')

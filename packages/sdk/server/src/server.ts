@@ -68,6 +68,12 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    fleetHubModel: { readonly provider: string; readonly model: string }
+  }
+}
+
 interface SessionRecord {
   handle: AgentHandle
   /** Latest live failure not superseded by a subsequently committed terminal. */
@@ -633,9 +639,16 @@ export class HarnessSdkJsonRpcServer {
    */
   async handleRequest(method: string, params: Record<string, unknown> | undefined): Promise<unknown> {
     switch (method) {
-      case 'fleet/run/ready':
+      case 'fleet/run/ready': {
         this.fleetPersistence()
-        return { kind: 'ready' }
+        const tools = this.ctx.get('tools')
+        return {
+          kind: 'ready',
+          workflowTools: tools?.get('task_tracker') !== undefined && tools.get('project_workflow') !== undefined,
+          researchTools: tools?.get('fleet_research') !== undefined,
+          signedHubModel: this.ctx.get('fleetHubModel'),
+        }
+      }
       case 'fleet/run/submit':
         return this.submitFleetRun(fleetRunParams(params))
       case 'fleet/run/lookup':
@@ -824,6 +837,7 @@ export class HarnessSdkJsonRpcServer {
     const fleetRun = {
       sessionId: params.sessionId, deploymentId: params.deploymentId,
       revision: params.revision, requestHash: params.requestHash,
+      ...(params.taskScope === undefined ? {} : { taskScope: params.taskScope }),
     }
     const prompt = createUserMessage({
       content: [{ type: 'text', text: params.input }], source: { kind: 'user', fleetRun },
