@@ -8,6 +8,11 @@ interface FleetDeployment {
   model: string
   workflowProof?: string
   workflowTools?: boolean
+  researchPolicySha256?: string
+  workspaceCommand?: {
+    sha256: string
+    execute(body: Record<string, unknown>, signal: AbortSignal): Promise<{ status: number; stdout?: string }>
+  }
 }
 
 interface FleetRunPeer {

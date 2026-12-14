@@ -1,0 +1,3 @@
+- insert:
+    - id: fleet-research-tool
+      name: ./research-tool.mjs

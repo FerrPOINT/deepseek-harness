@@ -1,4 +1,8 @@
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { ToolDefinition, ToolRegistrationOptions, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { afterEach, expect, it, vi } from 'vitest'
 import { apply } from '../src/fleet/workflow-tools.mjs'
@@ -9,22 +13,27 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const agentId = '11111111-1111-4111-8111-111111111111'
   const trackerToken = 'fixture-tracker-token'
   const workflowToken = 'fixture-workflow-token'
+  const forgeToken = 'fixture-forge-token'
   vi.stubEnv('FLEET_AGENT_ID', agentId)
   vi.stubEnv('TASKTRACKER_TOKEN', trackerToken)
   vi.stubEnv('PROJECT_WORKFLOW_API_TOKEN', workflowToken)
+  vi.stubEnv('CICD_API_TOKEN', forgeToken)
+  vi.stubEnv('WIKI_TOKEN', 'fixture-wiki-token')
   const tools = new Map<string, { tool: ToolDefinition; options: ToolRegistrationOptions }>()
   const register = (tool: ToolDefinition, options: ToolRegistrationOptions) => {
     tools.set(tool.name, { tool, options })
     return () => { tools.delete(tool.name) }
   }
   const text = vi.fn(() => ({ text: '{}', lossy: false }))
-  const spawn = vi.fn(() => ({
+  const originalSpawn = (_spec: SubprocessSpawnSpec) => ({
     done: Promise.resolve({ exitCode: 0 }),
-    collected: { stdout: { readFrom: text } },
-  }))
+    collected: { stdout: { readFrom: text }, stderr: { readFrom: () => ({ text: '', lossy: false }) } },
+  })
+  const spawn = vi.fn(originalSpawn)
   apply({ tools: { register }, subprocess: { spawn } } as unknown as Context)
   const tracker = tools.get('task_tracker')!
   const workflow = tools.get('project_workflow')!
+  const forge = tools.get('forge_workspace')!
   const scope = {
     workflow: 'MARKET-3',
     tracker: {
@@ -39,7 +48,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     },
   }
   const signal = new AbortController().signal
-  const run = (withScope: boolean): ToolRunContext => ({
+  const run = (withScope: boolean, task = scope): ToolRunContext => ({
     signal,
     agent: {
       session: {
@@ -47,7 +56,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
         ownEvents: () => withScope ? [{
           type: 'agent/inbox/spliced',
           data: { target: 'next-turn', inserted: [{
-            source: { kind: 'user', fleetRun: { deploymentId: agentId, taskScope: scope } },
+            source: { kind: 'user', fleetRun: { deploymentId: agentId, taskScope: task } },
           }] },
         }] : [],
       },
@@ -55,6 +64,8 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   }) as unknown as ToolRunContext
   await expect(tracker.tool.execute({ action: 'context' }, run(false))).rejects.toThrow('No Fleet task assignment')
   expect(spawn).not.toHaveBeenCalled()
+  const pmContext = { stage: 'Draft', assignment: { ...scope.tracker, version: 7 } }
+  text.mockReturnValueOnce({ text: JSON.stringify(pmContext), lossy: false })
   await tracker.tool.execute({ action: 'start', document: '{"idempotency_key":"start","fence":{"agent_id":"other"}}' }, run(true))
   const start = spawn.mock.lastCall as unknown as [{
     argv: string[]
@@ -75,13 +86,326 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce({ text: JSON.stringify({
     assignment: { ...scope.tracker, version: 8 },
   }), lossy: false })
-  await expect(workflow.tool.execute({ report: '{}', operation_key: 'step', expected_version: 1 }, run(true)))
+  await expect(workflow.tool.execute({ report: {}, operation_key: 'step', expected_version: 1 }, run(true)))
     .rejects.toThrow('Tracker assignment changed')
-  expect(spawn).toHaveBeenCalledTimes(2)
+  expect(spawn).toHaveBeenCalledTimes(3)
   text.mockReturnValueOnce({ text: workflowToken, lossy: false })
   await expect(workflow.tool.execute({}, run(true))).resolves.toEqual({ exit_code: 0, output: '[credential]' })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
-    argv: ['/opt/project-workflow/bin/project-workflow', '--json', 'step', '--task=MARKET-3'],
+    argv: ['/usr/local/bin/project-workflow', '--json', 'step', '--task=MARKET-3'],
     env: { PROJECT_WORKFLOW_API_TOKEN: workflowToken, PROJECT_WORKFLOW_MODE: 'platform' },
   }))
+
+  const leaseId = '77777777-7777-4777-8777-777777777777'
+  const current = { stage: 'Analysis', assignment: { ...scope.tracker, version: 7 } }
+  const planning = { ...current, status: 'InProgress' }
+  const namespace = { namespace_id: '88888888-6888-4888-8888-888888888888', registry_instance_id: '88888888-9888-4888-8888-888888888888' }
+  const sourceId = '77777777-6777-4777-8777-777777777777'
+  const source = { binding: { ...scope.tracker, root_task_id: scope.tracker.task_id,
+    repository_id: sourceId, namespace, base_ref: 'refs/heads/main' } }
+  const sourceRepo = { id: sourceId, namespace, public_name: 'fixture/repository' }
+  const sourceCommit = 'a'.repeat(40)
+  const response = (value: object) => ({ text: JSON.stringify(value), lossy: false })
+  const report = {
+    source: { request: 'Проверить «результат»', decisions: [] },
+    result: { artifacts: [{ name: 'design', content: { text: 'Кавычки "и" перенос\nстроки' } }], assumptions: [] },
+    unresolved: [],
+  }
+  text.mockReturnValueOnce(response(current))
+  await workflow.tool.execute({ report, operation_key: 'step-2', expected_version: 2 }, run(true))
+  const workflowWrite = spawn.mock.lastCall as unknown as typeof start
+  expect(workflowWrite[0].argv).toEqual(['/usr/local/bin/project-workflow', '--json', 'step',
+    '--task=MARKET-3', '--report', '-', '--operation-key=step-2', '--expected-version=2'])
+  expect(JSON.parse(workflowWrite[0].stdio.stdin.data)).toEqual(report)
+  await workflow.tool.execute({ operation_key: 'step-2' }, run(true))
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/project-workflow', '--json', 'history', '--task=MARKET-3', '--operation-key=step-2'],
+    env: { PROJECT_WORKFLOW_API_TOKEN: workflowToken, PROJECT_WORKFLOW_MODE: 'platform' },
+  }))
+  const commandError = JSON.stringify({ error_code: 'invalid-phase-report', http_status: null, request_id: workflowToken })
+  spawn.mockImplementationOnce(() => ({
+    done: Promise.resolve({ exitCode: 1 }),
+    collected: {
+      stdout: { readFrom: vi.fn(() => ({ text: commandError, lossy: false })) },
+      stderr: { readFrom: () => ({ text: '', lossy: false }) },
+    },
+  }))
+  await expect(workflow.tool.execute({ operation_key: 'step-2' }, run(true))).resolves.toEqual({
+    exit_code: 1,
+    output: commandError.replace(workflowToken, '[credential]'),
+  })
+
+  const forgeSource = tools.get('forge_source')!.tool
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source)).mockReturnValueOnce(response(sourceRepo))
+    .mockReturnValueOnce(response({ items: [{ sha: sourceCommit }] })).mockReturnValueOnce(response({ content: 'fixture' }))
+  await expect(forgeSource.execute({ action: 'blob', commit: sourceCommit, path: 'README.md' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: '{"content":"fixture"}' })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'blob', '--repo', sourceRepo.public_name,
+      '--git-ref', sourceCommit, '--path', 'README.md'], env: { CICD_API_TOKEN: forgeToken },
+  }))
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source))
+    .mockReturnValueOnce(response({ ...sourceRepo, namespace: { ...namespace, namespace_id: sourceId } }))
+  await expect(forgeSource.execute({ action: 'context' }, run(true))).rejects.toThrow('differs from the Tracker source binding')
+
+  const wikiProject = tools.get('wiki_project')!.tool
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response({ spaces: [{ key: 'other', name: 'Other' }] }))
+    .mockReturnValueOnce(response({ projects: [{ lifecycle: { project: { project_id: sourceId }, archived: false } }], has_more: false }))
+  await expect(wikiProject.execute({}, run(true))).resolves.toEqual({ exit_code: 0,
+    output: JSON.stringify({ project_id: scope.tracker.project_id, spaces: [] }) })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/wiki', '--output', 'json', 'space', 'project-contexts', 'other', '--limit', '50', '--offset', '0'],
+    env: { WIKI_TOKEN: 'fixture-wiki-token' },
+  }))
+
+  const delivery = {
+    receipt: {
+      task: { task_id: scope.tracker.task_id },
+      assignment: { ...scope.tracker, fencing_token: 7, lease_id: leaseId },
+      binding: { machine_subject: scope.tracker.machine_subject },
+      lease: { lease_id: leaseId, version: 3, holder_subject: 'scheduler' },
+    },
+  }
+  spawn.mockClear()
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
+  await tracker.tool.execute({ action: 'start', document: '{"idempotency_key":"analysis-start"}' }, run(true))
+  expect(spawn).toHaveBeenCalledTimes(3)
+  expect(spawn).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    argv: ['/usr/local/bin/task-tracker', 'sdlc', 'lifecycle', '--task', scope.tracker.task_id],
+    env: { TASKTRACKER_TOKEN: trackerToken },
+  }))
+  const technicalStart = spawn.mock.lastCall as unknown as typeof start
+  expect(JSON.parse(technicalStart[0].stdio.stdin.data)).toEqual({
+    idempotency_key: 'analysis-start',
+    fence: {
+      kind: 'delivery', assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id,
+      fencing_token: 7, lease_id: leaseId, expected_lease_version: 3,
+    },
+  })
+
+  const proposal = {
+    idempotency_key: 'analysis-result',
+    workflow_receipt: { reference: 'workflow-result', sha256: 'a'.repeat(64) },
+    result: { role: 'analyst', analysis: { reference: 'analysis.md', sha256: 'b'.repeat(64) } },
+  }
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
+  await tracker.tool.execute({ action: 'propose_result', document: JSON.stringify(proposal) }, run(true))
+  const proposed = spawn.mock.lastCall as unknown as typeof start
+  expect(proposed[0].argv).toEqual(['/usr/local/bin/task-tracker', 'sdlc', 'result', 'propose',
+    '--task', scope.tracker.task_id, '--from-file', '-'])
+  expect(JSON.parse(proposed[0].stdio.stdin.data)).toEqual({
+    ...proposal, fence: {
+      assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id,
+      fencing_token: 7, lease_id: leaseId, expected_lease_version: 3,
+    },
+  })
+
+  const artifact = { action: 'upload_artifact', file_name: 'analysis.md', content: '# Analysis\nResult in UTF-8: анализ\n' }
+  const hash = createHash('sha256').update(artifact.content).digest('hex')
+  const artifactId = '88888888-8888-4888-8888-888888888888'
+  const saved = {
+    id: artifactId, issue_id: scope.tracker.task_id, file_name: artifact.file_name,
+    content_type: 'text/markdown', size_bytes: Buffer.byteLength(artifact.content),
+    artifact: {
+      binding: { assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id, role: 'analyst' },
+      receipt: { reference: 'tracker-attachment:' + artifactId, sha256: hash },
+    },
+  }
+  spawn.mockClear()
+  await expect(tracker.tool.execute(artifact, run(false))).rejects.toThrow('No Fleet task assignment')
+  await expect(tracker.tool.execute({ ...artifact, file_name: '../analysis.md' }, run(true))).rejects.toThrow('artifact file name')
+  await expect(tracker.tool.execute({ ...artifact, file_name: 'analysis.md.' }, run(true))).rejects.toThrow('artifact file name')
+  await expect(tracker.tool.execute({ ...artifact, content: 'я'.repeat(65_537) }, run(true))).rejects.toThrow('artifact content')
+  expect(spawn).not.toHaveBeenCalled()
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(saved), lossy: false })
+  let temporaryFile = ''
+  spawn.mockImplementationOnce(spawn.getMockImplementation()!)
+    .mockImplementationOnce((spec) => {
+      const { argv, env } = spec
+      temporaryFile = argv.at(-1)!
+      expect(argv.slice(0, -1)).toEqual(['/usr/local/bin/task-tracker', 'attachment', 'upload',
+        '--issue', scope.tracker.task_id, '--file'])
+      expect(env).toEqual({ TASKTRACKER_TOKEN: trackerToken })
+      expect(basename(temporaryFile)).toBe(artifact.file_name)
+      expect(readFileSync(temporaryFile, 'utf8')).toBe(artifact.content)
+      return originalSpawn(spec)
+    })
+  await expect(tracker.tool.execute(artifact, run(true))).resolves.toEqual({ exit_code: 0, output: JSON.stringify(saved) })
+  expect(existsSync(dirname(temporaryFile))).toBe(false)
+
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ ...saved, issue_id: 'other-task' }), lossy: false })
+  await expect(tracker.tool.execute(artifact, run(true))).rejects.toThrow('Tracker artifact receipt')
+  const wrongUpload = spawn.mock.lastCall![0].argv.at(-1)!
+  expect(existsSync(dirname(wrongUpload))).toBe(false)
+
+  const previousId = '99999999-9999-4999-8999-999999999999'
+  const architecture = { ...current, stage: 'Architecture', previous_result_id: previousId }
+  const accept = {
+    result_id: previousId, task_id: scope.tracker.task_id, output: { analysis: saved.artifact.receipt },
+  }
+  const planContent = { source: { analysis_result_id: previousId }, overview: 'Architecture', sections: [] }
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ action: 'previous_result' }, run(false))).rejects.toThrow('No Fleet task assignment')
+  expect(spawn).not.toHaveBeenCalled()
+  text.mockReturnValueOnce({ text: JSON.stringify(architecture), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(accept), lossy: false })
+  await expect(tracker.tool.execute({ action: 'previous_result' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(accept) })
+  expect(spawn.mock.lastCall![0].argv).toEqual(['/usr/local/bin/task-tracker', 'sdlc', 'result', 'read',
+    '--task', scope.tracker.task_id, '--result', previousId])
+
+  const artifactRead = {
+    action: 'read_artifact', artifact_reference: saved.artifact.receipt.reference, artifact_sha256: hash,
+  }
+  text.mockReturnValueOnce({ text: JSON.stringify(architecture), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ attachments: [{ id: 'another' }], total: 2 }), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ attachments: [saved], total: 2 }), lossy: false })
+    .mockReturnValueOnce({ text: '{}', lossy: false })
+  spawn.mockClear().mockImplementationOnce(originalSpawn).mockImplementationOnce(originalSpawn).mockImplementationOnce(originalSpawn)
+    .mockImplementationOnce((spec) => {
+      temporaryFile = spec.argv.at(-1)!
+      expect(spec.argv.slice(0, -1)).toEqual(['/usr/local/bin/task-tracker', 'attachment', 'download', artifactId, '--out'])
+      expect(spec.env).toEqual({ TASKTRACKER_TOKEN: trackerToken })
+      writeFileSync(temporaryFile, artifact.content)
+      return originalSpawn(spec)
+    })
+  await expect(tracker.tool.execute(artifactRead, run(true))).resolves.toEqual({ exit_code: 0, output: artifact.content })
+  expect(existsSync(dirname(temporaryFile))).toBe(false)
+  expect(spawn.mock.calls.slice(1, 3).map(([spec]) => spec.argv)).toEqual([0, 1].map(offset =>
+    ['/usr/local/bin/task-tracker', 'attachment', 'list', '--issue', scope.tracker.task_id, '--limit', '50', '--offset', String(offset)]))
+
+  text.mockReturnValueOnce({ text: JSON.stringify(architecture), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ attachments: [{ ...saved, issue_id: 'other-task' }], total: 1 }), lossy: false })
+  spawn.mockClear()
+  await expect(tracker.tool.execute(artifactRead, run(true))).rejects.toThrow('Tracker attachment receipt')
+  expect(spawn).toHaveBeenCalledTimes(2)
+  text.mockReturnValueOnce({ text: JSON.stringify(architecture), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ attachments: [saved], total: 1 }), lossy: false })
+    .mockReturnValueOnce({ text: '{}', lossy: false })
+  spawn.mockImplementationOnce(originalSpawn).mockImplementationOnce(originalSpawn).mockImplementationOnce((spec) => {
+    temporaryFile = spec.argv.at(-1)!
+    writeFileSync(temporaryFile, artifact.content.replace('Analysis', 'Mismatch'))
+    return originalSpawn(spec)
+  })
+  await expect(tracker.tool.execute(artifactRead, run(true))).rejects.toThrow('Tracker attachment checksum')
+  expect(existsSync(dirname(temporaryFile))).toBe(false)
+
+  await tracker.tool.execute({ action: 'read_decomposition' }, run(true))
+  expect(spawn.mock.lastCall![0].argv).toEqual(['/usr/local/bin/task-tracker', 'decomposition', 'read', '--task', scope.tracker.task_id])
+  const plan = { expected_revision: 3, idempotency_key: 'reuse-original-key', reason: 'Record design', content: planContent }
+  text.mockReturnValueOnce({ text: JSON.stringify(architecture), lossy: false })
+  await tracker.tool.execute({ action: 'save_decomposition', document: JSON.stringify({ ...plan, fence: { agent_id: 'foreign' } }) }, run(true))
+  const save = spawn.mock.lastCall as unknown as typeof start
+  expect(save[0].argv).toEqual(['/usr/local/bin/task-tracker', 'decomposition', 'save',
+    '--task', scope.tracker.task_id, '--from-file', '-'])
+  expect(JSON.parse(save[0].stdio.stdin.data)).toEqual({
+    ...plan,
+    fence: {
+      assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id, agent_id: agentId, assignment_version: 7,
+    },
+  })
+  await tracker.tool.execute({ action: 'decomposition_operation', operation_key: plan.idempotency_key }, run(true))
+  expect(spawn.mock.lastCall![0].argv).toEqual(['/usr/local/bin/task-tracker', 'decomposition', 'operation',
+    '--task', scope.tracker.task_id, `--key=${plan.idempotency_key}`])
+  await tracker.tool.execute({ action: 'decomposition_revision', revision: 4 }, run(true))
+  expect(spawn.mock.lastCall![0].argv).toEqual(['/usr/local/bin/task-tracker', 'decomposition', 'revision',
+    '--task', scope.tracker.task_id, '--revision', '4'])
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ action: 'save_decomposition', document: JSON.stringify(plan) }, run(true)))
+    .rejects.toThrow('Architecture assignment')
+  expect(spawn).toHaveBeenCalledTimes(1)
+
+  delivery.receipt.assignment.fencing_token = 8
+  spawn.mockClear()
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
+  await expect(tracker.tool.execute({ action: 'start', document: '{"idempotency_key":"stale-start"}' }, run(true)))
+    .rejects.toThrow('The current Tracker delivery assignment or binding changed')
+  expect(spawn).toHaveBeenCalledTimes(2)
+
+  delivery.receipt.assignment.fencing_token = 7
+  delivery.receipt.binding.machine_subject = '99999999-9999-4999-8999-999999999999'
+  spawn.mockClear()
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
+  await expect(tracker.tool.execute({ action: 'start', document: '{"idempotency_key":"foreign-start"}' }, run(true)))
+    .rejects.toThrow('The current Tracker delivery assignment or binding changed')
+  expect(spawn).toHaveBeenCalledTimes(2)
+  spawn.mockClear()
+  text.mockReturnValueOnce({ text: JSON.stringify({ ...current, assignment: { ...current.assignment, version: 8 } }), lossy: false })
+  await expect(tracker.tool.execute(artifact, run(true))).rejects.toThrow('Tracker assignment changed')
+  expect(spawn).toHaveBeenCalledTimes(1)
+
+  const forgeSession = '11111111-2222-4333-8444-555555555555'
+  const workspace = '22222222-2222-4333-8444-555555555555'
+  const repository = '33333333-2222-4333-8444-555555555555'
+  const developer = { ...scope, tracker: { ...scope.tracker, forge_session_id: forgeSession } }
+  const developerContext = {
+    stage: 'Development', status: 'InProgress', root_task_id: scope.tracker.task_id,
+    assignment: { ...developer.tracker, version: 7 },
+    source_binding: {
+      task_id: scope.tracker.task_id, root_task_id: scope.tracker.task_id, project_id: scope.tracker.project_id,
+      tracker_instance_id: scope.tracker.tracker_instance_id, development_workspace_id: workspace, repository_id: repository,
+      candidate_ref: `refs/heads/sdlc/${scope.tracker.task_id}`, base_ref: 'refs/heads/main',
+    },
+  }
+  const forgeDetails = {
+    workspace: { id: workspace, repository_id: repository, tracker_project_id: scope.tracker.project_id,
+      tracker_instance_id: scope.tracker.tracker_instance_id },
+    session: { id: forgeSession, workspace_id: workspace, task_id: scope.tracker.task_id,
+      owner_subject: scope.tracker.machine_subject, ended_at: null },
+  }
+  spawn.mockClear()
+  await expect(forge.tool.execute({ action: 'workspace' }, run(false))).rejects.toThrow('No Fleet task assignment')
+  await expect(forge.tool.execute({ action: 'workspace' }, run(true))).rejects.toThrow('No Forge session')
+  expect(spawn).not.toHaveBeenCalled()
+
+  text.mockReturnValueOnce({ text: JSON.stringify(developerContext), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify({ ...forgeDetails, session: { ...forgeDetails.session, id: workspace } }), lossy: false })
+  await expect(forge.tool.execute({ action: 'workspace' }, run(true, developer))).rejects.toThrow('Forge workspace or session')
+  expect(spawn).toHaveBeenCalledTimes(2)
+
+  text.mockReturnValueOnce({ text: JSON.stringify(developerContext), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(forgeDetails), lossy: false })
+    .mockReturnValueOnce({ text: forgeToken, lossy: false })
+  await expect(forge.tool.execute({ action: 'check', recipe: 'publication', commit: 'a'.repeat(40),
+    expected_version: 12, operation_id: repository }, run(true, developer)))
+    .resolves.toEqual({ exit_code: 0, output: '[credential]' })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'check', '--workspace', workspace,
+      '--operation-id', repository, '--expected-version', '12', '--recipe', 'publication', '--commit', 'a'.repeat(40)],
+    env: { CICD_API_TOKEN: forgeToken },
+  }))
+
+  const completion = {
+    interaction_protocol: 'configured-cli-v1', task_id: scope.tracker.task_id, root_task_id: scope.tracker.task_id,
+    project_id: scope.tracker.project_id, tracker_instance_id: scope.tracker.tracker_instance_id,
+    idempotency_key: 'pm-finish', stage: 'Backlog', status: 'Ready',
+    fence: { assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id,
+      agent_id: agentId, assignment_version: 7 },
+  }
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ action: 'completion_operation' }, run(true))).rejects.toThrow('original PM completion key')
+  expect(spawn).not.toHaveBeenCalled()
+  const original = { idempotency_key: completion.idempotency_key, result: completion }
+  text.mockReturnValueOnce({ text: JSON.stringify(original), lossy: false })
+  await expect(tracker.tool.execute({ action: 'completion_operation', operation_key: completion.idempotency_key }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(original) })
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    argv: ['/usr/local/bin/task-tracker', 'sdlc', 'pm', 'completion', 'operation', '--task', scope.tracker.task_id, '--key=pm-finish'],
+    env: { TASKTRACKER_TOKEN: trackerToken },
+  }))
+
+  const savedCompletion = { current: completion }
+  text.mockReturnValueOnce({ text: JSON.stringify(savedCompletion), lossy: false })
+  await expect(tracker.tool.execute({ action: 'read_completion' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(savedCompletion) })
+  const foreignCompletion = { ...completion, fence: { ...completion.fence, assignment_version: 6 } }
+  text.mockReturnValueOnce({ text: JSON.stringify({ current: foreignCompletion }), lossy: false })
+  await expect(tracker.tool.execute({ action: 'read_completion' }, run(true))).rejects.toThrow('assigned execution')
 })

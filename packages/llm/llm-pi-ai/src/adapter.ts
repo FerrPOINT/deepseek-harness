@@ -120,6 +120,8 @@ export interface PiAiAdapterOptions {
    * @returns headers to pass to pi-ai after applying Harness attribution.
    */
   prepareHeaders?: (request: PiAiRequestHeaderContext, headers: Headers) => Headers
+  /** Select a transport for this prepared HTTP request. Default keeps pi-ai's transport. */
+  requestFetch?: (request: PiAiRequestHeaderContext) => typeof fetch | undefined
   /** Resolve the optional durable attachment service at request time. */
   resolveAttachments?: () => AttachmentStore | undefined
   /** Bridge one attachment reference into the current model-tool execution world. */
@@ -249,27 +251,19 @@ function requestHeaderDiagnostic(error: unknown): string {
 /** Prepare request-owned headers without allowing contributors to replace attribution. */
 function requestHeaders(
   configured: Readonly<Record<string, string>> | undefined,
-  options: GenerateOptions<string>,
-  baseURL: string,
+  request: PiAiRequestHeaderContext,
   prepare: PiAiAdapterOptions['prepareHeaders'],
 ): Record<string, string> {
   try {
     const initial = new Headers()
     // Profile aliases overwrite case-insensitively; the Headers constructor appends them.
     for (const [name, value] of Object.entries(configured ?? {})) initial.set(name, value)
-    const request: PiAiRequestHeaderContext = Object.freeze({
-      provider: options.provider,
-      model: options.model,
-      baseURL,
-      ...options.sessionId === undefined ? {} : { sessionId: options.sessionId },
-      ...options.purpose === undefined ? {} : { purpose: options.purpose },
-    })
     const headers = prepare === undefined ? initial : prepare(request, initial)
     for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
     return Object.fromEntries(headers)
   } catch (error) {
     throw new LlmError(
-      `pi-ai request header preparation failed for provider "${options.provider}": ${requestHeaderDiagnostic(error)}`,
+      `pi-ai request header preparation failed for provider "${request.provider}": ${requestHeaderDiagnostic(error)}`,
       'REQUEST_HEADERS', { cause: error },
     )
   }
@@ -470,13 +464,22 @@ export class PiAiAdapter extends LlmAdapter {
       const { context, digest } = bindThinkingToPrefix(converted, model.api, prefixDigests, manualThinking, (count) => {
         this.config.onThinkingOmitted?.({ provider: options.provider, model: options.model, count })
       })
+      const requestIdentity: PiAiRequestHeaderContext = Object.freeze({
+        provider: options.provider,
+        model: options.model,
+        baseURL: model.baseUrl,
+        ...options.sessionId === undefined ? {} : { sessionId: options.sessionId },
+        ...options.purpose === undefined ? {} : { purpose: options.purpose },
+      })
+      const fetch = this.config.requestFetch?.(requestIdentity)
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
-        headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
+        headers: requestHeaders(profile.headers, requestIdentity, this.config.prepareHeaders),
+        ...fetch === undefined ? {} : { fetch },
       })
       const iterator = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest)[Symbol.asyncIterator]()
       let exhausted = false

@@ -101,6 +101,11 @@ the input is claimed or this SDK process restarts. Replays of a stored receipt
 send no new input and do not reopen the Session. Fleet-managed Session IDs use
 the reserved `fleet-run-` prefix.
 
+An admitted run's `project_workflow` tool accepts a report object with
+`source`, `result`, and `unresolved` fields. The tool serializes it before
+passing it to the configured Workflow CLI. Omit the report to read the current
+phase. Pass only the original `operation_key` to read that report's receipt.
+
 The managed client reads the exact run with `fleet/run/get { runId, after? }`.
 The response contains the current status, latest assistant text, and public
 events with native Session sequence numbers greater than `after`. Omitting

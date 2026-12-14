@@ -1,8 +1,15 @@
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { ToolActivationContext, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { deliveryActions, executeForgeDelivery } from './forge-delivery.mjs'
+import { executeForgeReview, reviewActions } from './forge-review.mjs'
+import { executeForgeWorkspace, forgeActions } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 import { fleetRunAdmission, fleetTaskScope } from './task-scope.mjs'
 
@@ -10,16 +17,20 @@ export const name = 'fleet-workflow-tools'
 export const inject = ['tools', 'subprocess']
 
 const trackerProgram = '/usr/local/bin/task-tracker'
-const workflowProgram = '/opt/project-workflow/bin/project-workflow'
+const workflowProgram = '/usr/local/bin/project-workflow'
 const maxBytes = 128 * 1024
+const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
+const uuidPattern = new RegExp(`^${uuid}$`)
+const attachmentReference = new RegExp(`^tracker-attachment:(${uuid})$`)
+const sha256Pattern = /^[a-f0-9]{64}$/
 const reads = new Map([
   ['context', ['context']], ['input', ['input']], ['questions', ['questions']],
-  ['requirements', ['requirements']], ['discussion', ['discussion', 'read']],
+  ['requirements', ['requirements']], ['discussion', ['discussion', 'read']], ['lifecycle', ['lifecycle']],
 ])
 const writes = new Map([
   ['start', ['stage', 'start']], ['publish_question', ['question', 'publish']],
   ['publish_requirements', ['revision', 'publish']], ['comment', ['discussion', 'publish']],
-  ['complete', ['pm', 'completion', 'submit']],
+  ['complete', ['pm', 'completion', 'submit']], ['propose_result', ['result', 'propose']],
 ])
 
 function scopeFor(agent: Agent | undefined, concreteAgent: string) {
@@ -48,8 +59,51 @@ function fence(scope: FleetTaskScope) {
   return { assignment_id, execution_id, agent_id, assignment_version }
 }
 
-function positiveInteger(value: number | undefined): value is number {
-  return value !== undefined && Number.isSafeInteger(value) && value > 0
+function positiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function matchesAssignment(value: unknown, scope: FleetTaskScope, version: 'version' | 'fencing_token') {
+  return isObject(value) && value.assignment_id === scope.tracker.assignment_id
+    && value.execution_id === scope.tracker.execution_id && value.agent_id === scope.tracker.agent_id
+    && value.machine_subject === scope.tracker.machine_subject && value[version] === scope.tracker.assignment_version
+}
+
+function currentContext(value: string, scope: FleetTaskScope) {
+  const context = object(value)
+  if (typeof context.stage !== 'string' || !matchesAssignment(context.assignment, scope, 'version')) {
+    throw new Error('The current Tracker assignment changed')
+  }
+  return context
+}
+
+function requirePlanning(context: Record<string, unknown>) {
+  if ((context.stage !== 'Analysis' && context.stage !== 'Architecture') || context.status !== 'InProgress') {
+    throw new Error('Project source reads require the current active Analysis or Architecture assignment')
+  }
+}
+
+async function withArtifactFile<T>(name: string, use: (file: string) => Promise<T>): Promise<T> {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-tracker-artifact-'))
+  const file = join(directory, name)
+  try {
+    return await use(file)
+  } finally {
+    await rm(file, { force: true })
+    await rmdir(directory)
+  }
+}
+
+function verifyArtifactReceipt(value: string, scope: FleetTaskScope, fileName: string, bytes: Buffer) {
+  const saved = object(value)
+  const artifact = saved.artifact
+  if (saved.issue_id !== scope.tracker.task_id || saved.file_name !== fileName || saved.size_bytes !== bytes.length
+    || typeof saved.id !== 'string' || !isObject(artifact) || !isObject(artifact.binding) || !isObject(artifact.receipt)
+    || artifact.binding.assignment_id !== scope.tracker.assignment_id || artifact.binding.execution_id !== scope.tracker.execution_id
+    || artifact.receipt.reference !== `tracker-attachment:${saved.id}`
+    || artifact.receipt.sha256 !== createHash('sha256').update(bytes).digest('hex')) {
+    throw new Error('Tracker artifact receipt does not match the assigned task and uploaded bytes')
+  }
 }
 
 function resultText(_: unknown, result: { exit_code: number; output: string }) {
@@ -75,7 +129,17 @@ export function apply(ctx: Context) {
   }
   const trackerEnv = { TASKTRACKER_TOKEN }
   const workflowEnv = { PROJECT_WORKFLOW_API_TOKEN, PROJECT_WORKFLOW_MODE: 'platform' }
+  const forgeToken = process.env.CICD_API_TOKEN
+  const wikiToken = process.env.WIKI_TOKEN
+  const credentials = [trackerEnv.TASKTRACKER_TOKEN, workflowEnv.PROJECT_WORKFLOW_API_TOKEN]
+  if (forgeToken) credentials.push(forgeToken)
+  if (wikiToken) credentials.push(wikiToken)
+  const redact = (value: string) => credentials.reduce((text, credential) => text.replaceAll(credential, '[credential]'), value)
   const when = ({ agent }: ToolActivationContext) => scopeFor(agent, FLEET_AGENT_ID) !== undefined
+  const withoutCheckout = ({ agent }: ToolActivationContext) => {
+    const scope = scopeFor(agent, FLEET_AGENT_ID)
+    return scope !== undefined && scope.tracker.forge_session_id === undefined
+  }
   const requireScope = ({ agent }: ToolRunContext) => {
     const scope = scopeFor(agent, FLEET_AGENT_ID)
     if (scope === undefined) throw new Error('No Fleet task assignment for this run')
@@ -91,12 +155,381 @@ export function apply(ctx: Context) {
     })
     const { exitCode } = await handle.done
     signal.throwIfAborted()
-    const stream = (exitCode === 0 ? handle.collected.stdout : handle.collected.stderr)?.readFrom(0)
+    // Workflow writes its machine-readable result to stdout even when the command fails.
+    const stdoutFirst = exitCode === 0 || argv[0] === workflowProgram
+    const [primary, secondary] = stdoutFirst
+      ? [handle.collected.stdout, handle.collected.stderr]
+      : [handle.collected.stderr, handle.collected.stdout]
+    const stream = primary?.readFrom(0)
     if (stream?.lossy) throw new Error('Workflow CLI output is too large')
-    const text = stream?.text.trim() || 'The command returned no output'
-    const redacted = text.replaceAll(trackerEnv.TASKTRACKER_TOKEN, '[credential]')
-      .replaceAll(workflowEnv.PROJECT_WORKFLOW_API_TOKEN, '[credential]')
-    return { exit_code: exitCode ?? 1, output: redacted }
+    const fallback = stream?.text.trim() ? undefined : secondary?.readFrom(0)
+    if (fallback?.lossy) throw new Error('Workflow CLI output is too large')
+    const text = stream?.text.trim() || fallback?.text.trim() || 'The command returned no output'
+    return { exit_code: exitCode ?? 1, output: redact(text) }
+  }
+
+  const readContext = (scope: FleetTaskScope, signal: AbortSignal) =>
+    execute([trackerProgram, 'sdlc', 'context', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
+
+  if (forgeToken) ctx.tools.register(defineTool({
+    name: 'forge_source',
+    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context before requesting tree or blob by its exact commit.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['context', 'tree', 'blob'] },
+      commit: { type: 'string', description: 'Exact base commit returned by context.' },
+      path: { type: 'string', description: 'Relative repository path, required for blob and optional for tree.' },
+      offset: { type: 'integer', description: 'Zero-based tree item offset.' },
+    },
+    output,
+    timeoutMs: 120000,
+    async execute(args, exec) {
+      const scope = requireScope(exec)
+      const context = await readContext(scope, exec.signal)
+      if (context.exit_code !== 0) return context
+      requirePlanning(currentContext(context.output, scope))
+      const source = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, exec.signal)
+      if (source.exit_code !== 0) return source
+      const binding = object(source.output).binding
+      if (!isObject(binding) || binding.task_id !== scope.tracker.task_id || binding.root_task_id !== scope.tracker.task_id
+        || binding.project_id !== scope.tracker.project_id || binding.tracker_instance_id !== scope.tracker.tracker_instance_id
+        || !isObject(binding.namespace) || typeof binding.repository_id !== 'string' || !uuidPattern.test(binding.repository_id)
+        || typeof binding.base_ref !== 'string' || !binding.base_ref.startsWith('refs/heads/')) {
+        throw new Error('Tracker returned no verified repository for this assignment')
+      }
+      const cli = (arguments_: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', ...arguments_],
+        { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
+      const repository = await cli(['get', '--id', binding.repository_id])
+      if (repository.exit_code !== 0) return repository
+      const repo = object(repository.output)
+      if (repo.id !== binding.repository_id || !isObject(repo.namespace)
+        || repo.namespace.namespace_id !== binding.namespace.namespace_id
+        || repo.namespace.registry_instance_id !== binding.namespace.registry_instance_id
+        || typeof repo.public_name !== 'string' || !/^[\w][\w.-]*\/[\w][\w.-]*$/.test(repo.public_name)) {
+        throw new Error('Forge repository differs from the Tracker source binding')
+      }
+      const head = await cli(['commits', '--repo', repo.public_name, '--branch', binding.base_ref.slice('refs/heads/'.length), '--limit', '1'])
+      if (head.exit_code !== 0) return head
+      const commits = object(head.output).items
+      const commit = Array.isArray(commits) && commits[0]?.sha
+      if (typeof commit !== 'string' || !/^[a-f0-9]{40}$/.test(commit)) throw new Error('Forge base branch has no readable commit')
+      if (args.action === 'context') return { exit_code: 0, output: JSON.stringify({
+        repository_id: repo.id, repository: repo.public_name, ref: binding.base_ref, commit,
+      }) }
+      if (args.commit !== commit) throw new Error('Forge base branch changed or the exact commit was omitted; read context')
+      const path = args.path ?? ''
+      if ((args.action === 'blob' && !path) || (path && path.split('/').some(part => !part || part === '.' || part === '..'))
+        || path.length > 1024 || /[\\\p{Cc}]/u.test(path)) throw new Error('Invalid repository path')
+      const command = [args.action, '--repo', repo.public_name, '--git-ref', commit]
+      if (path) command.push('--path', path)
+      if (args.action === 'tree') command.push('--limit', '20', '--offset', String(args.offset ?? 0))
+      return cli(command)
+    },
+  }), { when: withoutCheckout })
+
+  if (wikiToken) ctx.tools.register(defineTool({
+    name: 'wiki_project',
+    description: 'List Wiki spaces linked to the active Analysis or Architecture project, or search a linked space for published project material.',
+    parameters: {
+      query: { type: 'string', description: 'Omit to list linked spaces. Use a short search query to search the selected space.' },
+      space: { type: 'string', description: 'Exact space key from the linked space list.' },
+      offset: { type: 'integer', description: 'Zero-based search result offset.' },
+    },
+    output,
+    timeoutMs: 120000,
+    async execute(args, exec) {
+      const scope = requireScope(exec)
+      const context = await readContext(scope, exec.signal)
+      if (context.exit_code !== 0) return context
+      requirePlanning(currentContext(context.output, scope))
+      const cli = (arguments_: string[]) => execute(['/usr/local/bin/wiki', '--output', 'json', ...arguments_],
+        { WIKI_TOKEN: wikiToken }, undefined, exec.signal)
+      const available = await cli(['space', 'list'])
+      if (available.exit_code !== 0) return available
+      const spaces = object(available.output).spaces
+      if (!Array.isArray(spaces) || spaces.length > 32) throw new Error('Wiki space list is unavailable or too large')
+      const linked: { key: string; name: unknown }[] = []
+      for (const space of spaces) {
+        if (!isObject(space) || typeof space.key !== 'string' || !/^[\w.-]{1,128}$/.test(space.key)) {
+          throw new Error('Wiki returned an invalid space')
+        }
+        for (let offset = 0; ; offset += 50) {
+          const response = await cli(['space', 'project-contexts', space.key, '--limit', '50', '--offset', String(offset)])
+          if (response.exit_code !== 0) return response
+          const page = object(response.output)
+          if (!Array.isArray(page.projects) || typeof page.has_more !== 'boolean') throw new Error('Wiki returned invalid project links')
+          if (page.projects.some(entry => isObject(entry?.lifecycle?.project)
+            && entry.lifecycle.project.project_id === scope.tracker.project_id && entry.lifecycle.archived === false)) {
+            linked.push({ key: space.key, name: space.name })
+            break
+          }
+          if (!page.has_more) break
+        }
+      }
+      if (args.query === undefined) return { exit_code: 0, output: JSON.stringify({ project_id: scope.tracker.project_id, spaces: linked }) }
+      if (!args.query.trim() || args.query.length > 200 || /\p{Cc}/u.test(args.query)
+        || !args.space || !linked.some(space => space.key === args.space)) throw new Error('Search requires a query and a linked Wiki space')
+      return cli(['search', 'query', '--space', args.space, '--limit', '20', '--offset', String(args.offset ?? 0), '--', args.query])
+    },
+  }), { when: withoutCheckout })
+
+  if (forgeToken) {
+    ctx.tools.register(defineTool({
+      name: 'forge_workspace',
+      description: 'Use Forge and authenticated Git for the current Developer assignment. Use the shell to edit and commit local files.',
+      parameters: {
+        action: { type: 'string', required: true, enum: forgeActions },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID for prepare, check, or operation lookup.' },
+        expected_version: { type: 'integer', description: 'Expected workspace version for prepare or check.' },
+        commit: { type: 'string', description: 'Full candidate SHA for push, prepare, or check.' },
+        recipe: { type: 'string', description: 'Published Forge recipe for check.' },
+        title: { type: 'string', description: 'Title for create_pr.' },
+        description: { type: 'string', description: 'Pull request description for create_pr.' },
+      },
+      output,
+      timeoutMs: 120000,
+      async execute(args, exec) {
+        const scope = requireScope(exec)
+        if (!scope.tracker.forge_session_id) throw new Error('No Forge session for the current Developer assignment')
+        const current = await readContext(scope, exec.signal)
+        if (current.exit_code !== 0) return current
+        return executeForgeWorkspace(args, scope, currentContext(current.output, scope), forgeToken, exec.signal, execute)
+      },
+    }), { when: ({ agent }) => scopeFor(agent, FLEET_AGENT_ID)?.tracker.forge_session_id !== undefined })
+    ctx.tools.register(defineTool({
+      name: 'forge_review',
+      description: 'Read task-linked source and CI evidence for Reviewer or Tester. Only Reviewer can publish Forge review comments.',
+      parameters: {
+        action: { type: 'string', required: true, enum: reviewActions,
+          description: 'Tester uses candidate first to read the accepted Reviewer and Developer results.' },
+        repository_id: { type: 'string', description: 'Forge repository UUID returned by pull_requests.' },
+        number: { type: 'integer', description: 'Pull request number returned by pull_requests.' },
+        base_sha: { type: 'string', description: 'Exact base SHA returned by context.' },
+        head_sha: { type: 'string', description: 'Exact head SHA returned by context.' },
+        commit: { type: 'string', description: 'Exact commit from context for tree or blob.' },
+        path: { type: 'string', description: 'Exact repository path, required for blob and optional for tree or patch.' },
+        offset: { type: 'integer', description: 'Next byte offset for patch, or item offset for checks, comments, or tree.' },
+        document: { type: 'string', description: 'Forge comment JSON with original operation_id, base_sha, head_sha, body, severity, and anchor.' },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID to read a saved comment.' },
+        pipeline_id: { type: 'string', description: 'Pipeline UUID from checks for the same commit and page offset.' },
+        job_id: { type: 'string', description: 'Job UUID returned by pipeline for artifact evidence.' },
+      },
+      output,
+      timeoutMs: 120000,
+      async execute(args, exec) {
+        const scope = requireScope(exec)
+        const current = await readContext(scope, exec.signal)
+        if (current.exit_code !== 0) return current
+        const cli = (options: string[], input?: string) => execute(
+          ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, input, exec.signal)
+        const context = currentContext(current.output, scope)
+        if (context.stage === 'Testing' && context.status === 'InProgress' && !scope.tracker.forge_session_id) {
+          const input = await reviewedCandidate(scope, context.previous_result_id, exec.signal)
+          if ('failure' in input) return input.failure
+          return executeForgeReview(args, scope, context, cli, redact, input)
+        }
+        return executeForgeReview(args, scope, context, cli, redact)
+      },
+    }), { when: withoutCheckout })
+    if (wikiToken) ctx.tools.register(defineTool({
+      name: 'forge_delivery',
+      description: 'Read the accepted candidate, Wiki plan and Forge receipts. Submit or reconcile the published recipe for the active DevOps assignment.',
+      parameters: {
+        action: { type: 'string', required: true, enum: deliveryActions },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID for deploy, operation, or reconcile.' },
+        expected_version: { type: 'integer', description: 'Expected workspace version returned by workspace.' },
+        recipe: { type: 'string', description: 'Published Forge delivery recipe from the workspace profile and Wiki plan.' },
+      },
+      output,
+      timeoutMs: 120000,
+      async execute(args, exec) {
+        const scope = requireScope(exec)
+        const signal = exec.signal
+        const current = await readContext(scope, signal)
+        if (current.exit_code !== 0) return current
+        const context = currentContext(current.output, scope)
+        if (context.stage !== 'Deployment' || context.status !== 'InProgress' || scope.tracker.forge_session_id) {
+          throw new Error('Forge delivery requires the current DevOps assignment')
+        }
+        const tested = await readResult(scope, context.previous_result_id, signal)
+        if (tested.exit_code !== 0) return tested
+        const tester = object(tested.output)
+        if (!isObject(tester.output) || tester.output.role !== 'tester'
+          || tester.previous_stage !== 'Testing' || tester.next_stage !== 'Deployment' || !Number.isSafeInteger(tester.cycle)) {
+          throw new Error('Tracker returned no accepted Tester result for this DevOps assignment')
+        }
+        const candidate = await reviewedCandidate(scope, tester.previous_result_id, signal)
+        if ('failure' in candidate) return candidate.failure
+        if (candidate.reviewer.cycle !== tester.cycle) throw new Error('Accepted Tester and Reviewer results differ in cycle')
+        const sourced = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
+        if (sourced.exit_code !== 0) return sourced
+        const source = object(sourced.output)
+        const binding = source.binding
+        const receipt = isObject(source.current) ? source.current.receipt : undefined
+        if (source.state !== 'bound' || !isObject(binding) || binding.task_id !== scope.tracker.task_id
+          || binding.root_task_id !== scope.tracker.task_id || binding.project_id !== scope.tracker.project_id
+          || binding.tracker_instance_id !== scope.tracker.tracker_instance_id || !isObject(receipt)
+          || !matchesAssignment(receipt.assignment, scope, 'fencing_token')
+          || !isObject(receipt.task) || receipt.task.stage !== 'Deployment' || receipt.task.status !== 'InProgress'
+          || receipt.task.cycle !== tester.cycle || receipt.task.previous_result_id !== tester.result_id) {
+          throw new Error('Tracker source differs from the active DevOps assignment')
+        }
+        const forge = (options: string[]) => execute(
+          ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, undefined, signal)
+        const readPlan = () => {
+          const namespace = binding.namespace
+          if (!isObject(namespace) || typeof namespace.namespace_id !== 'string'
+            || !uuidPattern.test(namespace.namespace_id)) throw new Error('Wiki delivery namespace is missing')
+          return execute(['/usr/local/bin/wiki', 'doc', 'get', `devops-delivery-${scope.tracker.project_id.replaceAll('-', '')}`],
+            { WIKI_TOKEN: wikiToken, WIKI_DELIVERY_TASK: scope.tracker.task_id, WIKI_DELIVERY_NAMESPACE: namespace.namespace_id }, undefined, signal)
+        }
+        return executeForgeDelivery(args, scope, binding, { tester, ...candidate }, forge, readPlan)
+      },
+    }), { when: withoutCheckout })
+  }
+
+  async function uploadArtifact(scope: FleetTaskScope, fileName: string | undefined, content: string | undefined, signal: AbortSignal) {
+    if (!fileName || Buffer.byteLength(fileName) > 255 || fileName !== fileName.trim()
+      || /[/\\\p{Cc}]|^\.|\.$|^_+$/u.test(fileName)) {
+      throw new Error('Use a plain artifact file name without a path, control characters, or padding')
+    }
+    if (!content?.trim() || Buffer.byteLength(content) > maxBytes) {
+      throw new Error('Tracker artifact content must be nonempty and fit within 128 KiB')
+    }
+    const bytes = Buffer.from(content)
+    const taskId = scope.tracker.task_id
+    const current = await readContext(scope, signal)
+    if (current.exit_code !== 0) return current
+    const context = currentContext(current.output, scope)
+    if (context.stage === 'Draft') throw new Error('Tracker delivery artifacts require a technical assignment')
+
+    return withArtifactFile(fileName, async file => {
+      await writeFile(file, bytes, { flag: 'wx', mode: 0o600 })
+      signal.throwIfAborted()
+      const saved = await execute([trackerProgram, 'attachment', 'upload', '--issue', taskId, '--file', file],
+        trackerEnv, undefined, signal)
+      if (saved.exit_code === 0) verifyArtifactReceipt(saved.output, scope, fileName, bytes)
+      return saved
+    })
+  }
+
+  async function readResult(scope: FleetTaskScope, result: unknown, signal: AbortSignal) {
+    if (typeof result !== 'string' || !uuidPattern.test(result)) throw new Error('No accepted predecessor result for this assignment')
+    const saved = await execute([trackerProgram, 'sdlc', 'result', 'read', '--task', scope.tracker.task_id, '--result', result],
+      trackerEnv, undefined, signal)
+    if (saved.exit_code === 0) {
+      const readback = object(saved.output)
+      if (readback.task_id !== scope.tracker.task_id || readback.result_id !== result) {
+        throw new Error('Tracker predecessor receipt does not match the assigned task')
+      }
+    }
+    return saved
+  }
+
+  async function previousResult(scope: FleetTaskScope, signal: AbortSignal) {
+    const current = await readContext(scope, signal)
+    if (current.exit_code !== 0) return current
+    return readResult(scope, currentContext(current.output, scope).previous_result_id, signal)
+  }
+
+  async function readCompletion(scope: FleetTaskScope, operationKey: string | undefined, signal: AbortSignal) {
+    const task = ['--task', scope.tracker.task_id]
+    const args = operationKey === undefined ? ['read', ...task] : ['operation', ...task, `--key=${operationKey}`]
+    const saved = await execute([trackerProgram, 'sdlc', 'pm', 'completion', ...args], trackerEnv, undefined, signal)
+    if (saved.exit_code !== 0) return saved
+    const response = object(saved.output)
+    const receipt = operationKey === undefined ? response.current : response.result
+    if (receipt === null && operationKey === undefined) return saved
+    const receiptFence = isObject(receipt) && receipt.fence
+    if (!isObject(receipt) || receipt.interaction_protocol !== 'configured-cli-v1'
+      || receipt.task_id !== scope.tracker.task_id || receipt.root_task_id !== scope.tracker.task_id
+      || receipt.project_id !== scope.tracker.project_id || receipt.tracker_instance_id !== scope.tracker.tracker_instance_id
+      || !isObject(receiptFence) || Object.entries(fence(scope)).some(([key, value]) => receiptFence[key] !== value)
+      || (operationKey !== undefined && (response.idempotency_key !== operationKey || receipt.idempotency_key !== operationKey))) {
+      throw new Error('Tracker PM completion does not match the assigned execution')
+    }
+    return saved
+  }
+
+  async function reviewedCandidate(scope: FleetTaskScope, reviewerId: unknown, signal: AbortSignal) {
+    const review = await readResult(scope, reviewerId, signal)
+    if (review.exit_code !== 0) return { failure: review }
+    const reviewer = object(review.output)
+    const reviewerOutput = reviewer.output
+    if (!isObject(reviewerOutput) || reviewerOutput.role !== 'reviewer'
+      || reviewer.previous_stage !== 'Review' || reviewer.next_stage !== 'Testing'
+      || !Number.isSafeInteger(reviewer.cycle)) throw new Error('Tracker returned no accepted review for this assignment')
+    const development = await readResult(scope, reviewer.previous_result_id, signal)
+    if (development.exit_code !== 0) return { failure: development }
+    const developer = object(development.output)
+    const developerOutput = developer.output
+    if (!isObject(developerOutput) || developerOutput.role !== 'developer'
+      || (developer.previous_stage !== 'Development' && developer.previous_stage !== 'Rework')
+      || developer.next_stage !== 'Review' || developer.cycle !== reviewer.cycle
+      || !Array.isArray(developerOutput.pull_requests) || !developerOutput.pull_requests.length) {
+      throw new Error('Tracker returned no accepted Developer candidate for this review cycle')
+    }
+    return { reviewer, developer, pulls: developerOutput.pull_requests as readonly unknown[] }
+  }
+
+  async function readArtifact(scope: FleetTaskScope, reference: string | undefined, sha256: string | undefined, signal: AbortSignal) {
+    const id = reference?.match(attachmentReference)?.[1]
+    if (!id || !sha256 || !sha256Pattern.test(sha256)) throw new Error('Use the exact Tracker attachment reference and SHA-256')
+    const taskId = scope.tracker.task_id
+    const current = await readContext(scope, signal)
+    if (current.exit_code !== 0) return current
+    currentContext(current.output, scope)
+    let offset = 0
+    let total: number
+    do {
+      const listed = await execute([trackerProgram, 'attachment', 'list', '--issue', taskId, '--limit', '50', '--offset', String(offset)],
+        trackerEnv, undefined, signal)
+      if (listed.exit_code !== 0) return listed
+      const page = object(listed.output)
+      if (!Array.isArray(page.attachments) || typeof page.total !== 'number' || !Number.isSafeInteger(page.total) || page.total < 0) {
+        throw new Error('Tracker attachment listing is invalid')
+      }
+      const attachments: unknown[] = page.attachments
+      const attachment = attachments.find((item): item is Record<string, unknown> => isObject(item) && item.id === id)
+      if (attachment !== undefined) {
+        const seal: unknown = attachment.artifact
+        if (attachment.issue_id !== taskId || !isObject(seal) || !isObject(seal.receipt)
+          || seal.receipt.reference !== reference || seal.receipt.sha256 !== sha256) {
+          throw new Error('Tracker attachment receipt does not match the assigned task and requested artifact')
+        }
+        const { size_bytes: size, content_type: contentType } = attachment
+        if (!positiveInteger(size) || size > maxBytes || typeof contentType !== 'string'
+          || !(contentType.startsWith('text/') || contentType === 'application/json')) {
+          throw new Error('Read a UTF-8 Tracker attachment of up to 128 KiB')
+        }
+        return withArtifactFile('attachment', async file => {
+          const downloaded = await execute([trackerProgram, 'attachment', 'download', id, '--out', file],
+            trackerEnv, undefined, signal)
+          if (downloaded.exit_code !== 0) return downloaded
+          if ((await stat(file)).size !== size) throw new Error('Tracker attachment size differs from its receipt')
+          const bytes = await readFile(file, { signal })
+          if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('Tracker attachment checksum differs from its receipt')
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+          return { exit_code: 0, output: redact(text) }
+        })
+      }
+      total = page.total
+      if (!attachments.length) break
+      offset += attachments.length
+    } while (offset < total)
+    throw new Error('Tracker attachment is unavailable in this assignment')
+  }
+
+  async function saveDecomposition(scope: FleetTaskScope, document: string | undefined, signal: AbortSignal) {
+    if (typeof document !== 'string') throw new Error('Use a decomposition JSON command with its original operation key and expected revision')
+    const body = object(document)
+    const current = await readContext(scope, signal)
+    if (current.exit_code !== 0) return current
+    if (currentContext(current.output, scope).stage !== 'Architecture') {
+      throw new Error('Saving decomposition requires the current Architecture assignment')
+    }
+    body.fence = fence(scope)
+    return execute([trackerProgram, 'decomposition', 'save', '--task', scope.tracker.task_id, '--from-file', '-'],
+      trackerEnv, JSON.stringify(body), signal)
   }
 
   ctx.tools.register(defineTool({
@@ -104,15 +537,42 @@ export function apply(ctx: Context) {
     description: 'Read or update the Tracker task assigned to this run. Tracker checks assignment and owner permissions.',
     parameters: {
       action: { type: 'string', required: true,
-        enum: [...reads.keys(), ...writes.keys(), 'confirmation'] },
-      document: { type: 'string', description: 'JSON CLI request for a write, with its operation key. The assignment fence is supplied by the tool.' },
-      revision: { type: 'integer', description: 'Requirements revision to use for confirmation read.' },
+        enum: [...reads.keys(), ...writes.keys(), 'confirmation', 'read_completion', 'completion_operation',
+          'upload_artifact', 'previous_result', 'read_artifact',
+          'read_decomposition', 'save_decomposition', 'decomposition_operation', 'decomposition_revision'] },
+      document: { type: 'string', description: 'JSON CLI request with its operation key. Start uses the current assignment fence. Use complete for PM and propose_result for a technical result.' },
+      revision: { type: 'integer', description: 'Exact requirements or decomposition revision to read.' },
+      operation_key: { type: 'string', description: 'Original key for completion_operation or decomposition_operation.' },
+      artifact_reference: { type: 'string', description: 'Tracker attachment reference from the accepted result or the upload receipt.' },
+      artifact_sha256: { type: 'string', description: 'SHA-256 from the same Tracker attachment receipt.' },
+      file_name: { type: 'string', description: 'File name for upload_artifact, such as analysis.md.' },
+      content: { type: 'string', description: 'Complete text for upload_artifact. Use its saved artifact receipt in the technical result.' },
     },
     output,
     timeoutMs: 30000,
     async execute(args, exec) {
       const scope = requireScope(exec)
+      if (args.action === 'upload_artifact') return uploadArtifact(scope, args.file_name, args.content, exec.signal)
+      if (args.action === 'previous_result') return previousResult(scope, exec.signal)
+      if (args.action === 'read_artifact') return readArtifact(scope, args.artifact_reference, args.artifact_sha256, exec.signal)
+      if (args.action === 'save_decomposition') return saveDecomposition(scope, args.document, exec.signal)
+      if (args.action === 'read_completion') return readCompletion(scope, undefined, exec.signal)
+      if (args.action === 'completion_operation') {
+        if (!args.operation_key?.trim()) throw new Error('Use the original PM completion key')
+        return readCompletion(scope, args.operation_key, exec.signal)
+      }
       const task = ['--task', scope.tracker.task_id]
+      if (args.action === 'read_decomposition') {
+        return execute([trackerProgram, 'decomposition', 'read', ...task], trackerEnv, undefined, exec.signal)
+      }
+      if (args.action === 'decomposition_operation' && args.operation_key) {
+        return execute([trackerProgram, 'decomposition', 'operation', ...task, `--key=${args.operation_key}`],
+          trackerEnv, undefined, exec.signal)
+      }
+      if (args.action === 'decomposition_revision' && positiveInteger(args.revision)) {
+        return execute([trackerProgram, 'decomposition', 'revision', ...task, '--revision', String(args.revision)],
+          trackerEnv, undefined, exec.signal)
+      }
       const read = reads.get(args.action)
       if (read) return execute([trackerProgram, 'sdlc', ...read, ...task], trackerEnv, undefined, exec.signal)
       if (args.action === 'confirmation' && positiveInteger(args.revision)) {
@@ -122,7 +582,38 @@ export function apply(ctx: Context) {
       const write = writes.get(args.action)
       if (!write || typeof args.document !== 'string') throw new Error('An exact Tracker write document is required')
       const body = object(args.document)
-      body.fence = args.action === 'start' ? { kind: 'pm', ...fence(scope) } : fence(scope)
+      if (args.action === 'start' || args.action === 'propose_result') {
+        const current = await readContext(scope, exec.signal)
+        if (current.exit_code !== 0) return current
+        const context = currentContext(current.output, scope)
+        if (context.stage === 'Draft') {
+          if (args.action === 'propose_result') throw new Error('A PM run must use complete')
+          body.fence = { kind: 'pm', ...fence(scope) }
+        } else {
+          const currentLifecycle = await execute([trackerProgram, 'sdlc', 'lifecycle', ...task], trackerEnv, undefined, exec.signal)
+          if (currentLifecycle.exit_code !== 0) return currentLifecycle
+          const receipt = object(currentLifecycle.output).receipt
+          if (!isObject(receipt)) throw new Error('Tracker returned no current delivery receipt')
+          const { assignment, binding, lease } = receipt
+          if (!isObject(assignment) || !matchesAssignment(assignment, scope, 'fencing_token')
+            || assignment.task_id !== scope.tracker.task_id
+            || !isObject(binding) || binding.machine_subject !== scope.tracker.machine_subject
+            || !isObject(lease) || typeof assignment.lease_id !== 'string' || assignment.lease_id !== lease.lease_id
+            || !positiveInteger(lease.version)) {
+            throw new Error('The current Tracker delivery assignment or binding changed')
+          }
+          body.fence = {
+            ...(args.action === 'start' ? { kind: 'delivery' } : {}),
+            assignment_id: scope.tracker.assignment_id,
+            execution_id: scope.tracker.execution_id,
+            fencing_token: scope.tracker.assignment_version,
+            lease_id: assignment.lease_id,
+            expected_lease_version: lease.version,
+          }
+        }
+      } else {
+        body.fence = fence(scope)
+      }
       if (args.action === 'complete') body.interaction_protocol = 'configured-cli-v1'
       return execute([trackerProgram, 'sdlc', ...write, ...task, '--from-file', '-'],
         trackerEnv, JSON.stringify(body), exec.signal)
@@ -131,11 +622,15 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'project_workflow',
-    description: 'Read the assigned Workflow phase or submit its phase report with the current version and operation key.',
+    description: 'Read the assigned Workflow phase, submit a phase report, or read the original receipt by operation key.',
     parameters: {
-      report: { type: 'string', description: 'Phase report JSON. Omit to read the current phase.' },
-      expected_version: { type: 'integer' },
-      operation_key: { type: 'string' },
+      report: {
+        type: 'object',
+        additionalProperties: true,
+        description: 'Phase report object with source, result, and unresolved fields. Provide the object directly.',
+      },
+      expected_version: { type: 'integer', description: 'Required with a report. Use the version returned by the current Workflow phase.' },
+      operation_key: { type: 'string', description: 'Required with a report. Use alone to read the receipt of the original report.' },
       requirements_revision: { type: 'integer' },
       requirements_sha256: { type: 'string' },
     },
@@ -144,28 +639,26 @@ export function apply(ctx: Context) {
     async execute(args, exec) {
       const scope = requireScope(exec)
       const options = [`--task=${scope.workflow}`]
+      if (args.report === undefined && args.operation_key !== undefined) {
+        return execute([workflowProgram, '--json', 'history', ...options, `--operation-key=${args.operation_key}`],
+          workflowEnv, undefined, exec.signal)
+      }
       if (args.report !== undefined) {
         if (!positiveInteger(args.expected_version) || !args.operation_key) {
           throw new Error('Workflow reports require the exact phase version and operation key')
         }
-        const current = await execute([trackerProgram, 'sdlc', 'context', '--task', scope.tracker.task_id],
-          trackerEnv, undefined, exec.signal)
+        const current = await readContext(scope, exec.signal)
         if (current.exit_code !== 0) return current
-        const assignment = object(current.output).assignment
-        if (!isObject(assignment) || assignment.assignment_id !== scope.tracker.assignment_id
-          || assignment.execution_id !== scope.tracker.execution_id || assignment.agent_id !== scope.tracker.agent_id
-          || assignment.version !== scope.tracker.assignment_version || assignment.machine_subject !== scope.tracker.machine_subject) {
-          throw new Error('The current Tracker assignment changed')
-        }
+        currentContext(current.output, scope)
         options.push('--report', '-', `--operation-key=${args.operation_key}`, `--expected-version=${args.expected_version}`)
         if (args.requirements_revision !== undefined || args.requirements_sha256 !== undefined) {
-          if (!positiveInteger(args.requirements_revision) || !/^[a-f0-9]{64}$/.test(args.requirements_sha256 ?? '')) {
+          if (!positiveInteger(args.requirements_revision) || !sha256Pattern.test(args.requirements_sha256 ?? '')) {
             throw new Error('Owner confirmation requires the saved requirements revision and hash')
           }
           options.push(`--requirements-revision=${args.requirements_revision}`, `--requirements-sha256=${args.requirements_sha256}`)
         }
       }
-      return execute([workflowProgram, '--json', 'step', ...options], workflowEnv, args.report, exec.signal)
+      return execute([workflowProgram, '--json', 'step', ...options], workflowEnv, JSON.stringify(args.report), exec.signal)
     },
   }), { when })
 }

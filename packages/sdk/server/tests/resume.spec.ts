@@ -43,6 +43,87 @@ function fleetPost(base: string, token: string, revision: string) {
   })
 }
 
+it('admits a research session only on its configured DSH deployment', async () => {
+  const token = 'fixture-research-bearer-'.padEnd(64, '0')
+  const revision = 'a'.repeat(64)
+  const deploymentId = '12345678-1234-4234-8234-123456789abc'
+  const run = '23456789-1234-4234-8234-123456789abc'
+  const body = { session_id: `fleet-background:${run}:${deploymentId}`, input: 'Read the assigned research.' }
+  const request = vi.fn(async (method: string, params: Record<string, unknown>) =>
+    method.endsWith('/lookup') ? { kind: 'not-found' } :
+      { kind: 'accepted', runId: 'fleet-run-' + 'e'.repeat(64), sessionId: params.sessionId,
+        revision: params.revision, replayed: false })
+  for (const researchPolicySha256 of [undefined, 'b'.repeat(64)]) {
+    const server = fleetHttpServer({ token, revision, deploymentId,
+      ...(researchPolicySha256 === undefined ? {} : { researchPolicySha256 }),
+      provider: 'fixture', model: 'fixture' }, { request }, () => true)
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    cleanups.push(async () => { server.closeAllConnections(); server.close(); await once(server, 'close') })
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('Missing test endpoint')
+    const base = `http://127.0.0.1:${address.port}`
+    const post = fleetPost(base, token, revision)
+    const capabilities = await (await fetch(base + '/v1/capabilities', {
+      headers: { Authorization: 'Bearer ' + token },
+    })).json()
+    expect(capabilities.research_policy_sha256).toBe(researchPolicySha256)
+    expect(capabilities.features.background_run_binding).toBe(researchPolicySha256 ? true : undefined)
+    expect((await post('/v1/runs', 'wrong-agent', {
+      ...body, session_id: `fleet-background:${run}:${run}`,
+    })).status).toBe(422)
+    const result = await post('/v1/runs', 'research-fixture', body)
+    expect(result.status).toBe(researchPolicySha256 ? 202 : 422)
+    if (researchPolicySha256) expect(result.headers.get('x-hermes-session-id')).toBe(body.session_id)
+  }
+  const submitted = request.mock.calls.filter(([method]) => method.endsWith('/submit'))
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]?.[1].sessionId).toBe(body.session_id)
+})
+
+it('advertises and invokes the workspace command only for the authenticated deployment revision', async () => {
+  const token = 'fixture-workspace-bearer-'.padEnd(64, '0')
+  const revision = 'a'.repeat(64)
+  const digest = 'b'.repeat(64)
+  const route = '/internal/v1/fleet/workspace-command'
+  const request = vi.fn()
+  const execute = vi.fn(async () => ({ status: 200, stdout: 'original HEAD' }))
+  for (const workspaceCommand of [undefined, { sha256: digest, execute }]) {
+    const http = fleetHttpServer({ token, revision, deploymentId: 'fixture', provider: 'mock', model: 'mock',
+      ...(workspaceCommand === undefined ? {} : { workspaceCommand }) }, { request }, () => true)
+    http.listen(0, '127.0.0.1')
+    await once(http, 'listening')
+    cleanups.push(async () => { http.closeAllConnections(); http.close(); await once(http, 'close') })
+    const address = http.address()
+    if (address === null || typeof address === 'string') throw new Error('Missing test endpoint')
+    const base = `http://127.0.0.1:${address.port}`
+    const capabilities = await (await fetch(base + '/v1/capabilities', {
+      headers: { Authorization: 'Bearer ' + token },
+    })).json()
+    const body = { program: 'git', args: ['rev-parse', 'HEAD'], cwd: '' }
+    const post = fleetPost(base, token, revision)
+    if (!workspaceCommand) {
+      expect(capabilities.features.workspace_command).toBeUndefined()
+      expect((await post(route, 'fixture', body)).status).toBe(404)
+      expect(execute).not.toHaveBeenCalled()
+      continue
+    }
+    expect(capabilities.features.workspace_command).toBe(true)
+    expect(capabilities.workspace_command_sha256).toBe(digest)
+    expect(capabilities.endpoints.workspace_command).toEqual({ method: 'POST', path: route })
+    expect((await fleetPost(base, 'foreign-token', revision)(route, 'fixture', body)).status).toBe(401)
+    expect((await fleetPost(base, token, 'c'.repeat(64))(route, 'fixture', body)).status).toBe(409)
+    expect((await post(route, 'fixture', { ...body, cwd: 'x'.repeat(16_384) })).status).toBe(413)
+    expect(execute).not.toHaveBeenCalled()
+    const accepted = await post(route, 'fixture', body)
+    expect(accepted.status).toBe(200)
+    expect(await accepted.json()).toEqual({ stdout: 'original HEAD' })
+    expect(execute).toHaveBeenCalledOnce()
+    expect(execute).toHaveBeenCalledWith(body, expect.any(AbortSignal))
+  }
+  expect(request).not.toHaveBeenCalled()
+})
+
 async function storageRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'sdk-resume-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
