@@ -155,9 +155,16 @@ export function apply(ctx: Context) {
     })
     const { exitCode } = await handle.done
     signal.throwIfAborted()
-    const stream = (exitCode === 0 ? handle.collected.stdout : handle.collected.stderr)?.readFrom(0)
+    // Workflow writes its machine-readable result to stdout even when the command fails.
+    const stdoutFirst = exitCode === 0 || argv[0] === workflowProgram
+    const [primary, secondary] = stdoutFirst
+      ? [handle.collected.stdout, handle.collected.stderr]
+      : [handle.collected.stderr, handle.collected.stdout]
+    const stream = primary?.readFrom(0)
     if (stream?.lossy) throw new Error('Workflow CLI output is too large')
-    const text = stream?.text.trim() || 'The command returned no output'
+    const fallback = stream?.text.trim() ? undefined : secondary?.readFrom(0)
+    if (fallback?.lossy) throw new Error('Workflow CLI output is too large')
+    const text = stream?.text.trim() || fallback?.text.trim() || 'The command returned no output'
     return { exit_code: exitCode ?? 1, output: redact(text) }
   }
 
@@ -622,8 +629,8 @@ export function apply(ctx: Context) {
         additionalProperties: true,
         description: 'Phase report object with source, result, and unresolved fields. Provide the object directly.',
       },
-      expected_version: { type: 'integer' },
-      operation_key: { type: 'string', description: 'Use alone to read the receipt of the original report.' },
+      expected_version: { type: 'integer', description: 'Required with a report. Use the version returned by the current Workflow phase.' },
+      operation_key: { type: 'string', description: 'Required with a report. Use alone to read the receipt of the original report.' },
       requirements_revision: { type: 'integer' },
       requirements_sha256: { type: 'string' },
     },

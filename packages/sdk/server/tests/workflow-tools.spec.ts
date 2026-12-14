@@ -27,7 +27,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const text = vi.fn(() => ({ text: '{}', lossy: false }))
   const spawn = vi.fn((_spec: SubprocessSpawnSpec) => ({
     done: Promise.resolve({ exitCode: 0 }),
-    collected: { stdout: { readFrom: text } },
+    collected: { stdout: { readFrom: text }, stderr: { readFrom: () => ({ text: '', lossy: false }) } },
   }))
   apply({ tools: { register }, subprocess: { spawn } } as unknown as Context)
   const tracker = tools.get('task_tracker')!
@@ -121,6 +121,18 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     argv: ['/usr/local/bin/project-workflow', '--json', 'history', '--task=MARKET-3', '--operation-key=step-2'],
     env: { PROJECT_WORKFLOW_API_TOKEN: workflowToken, PROJECT_WORKFLOW_MODE: 'platform' },
   }))
+  const commandError = JSON.stringify({ error_code: 'invalid-phase-report', http_status: null, request_id: workflowToken })
+  spawn.mockImplementationOnce(() => ({
+    done: Promise.resolve({ exitCode: 1 }),
+    collected: {
+      stdout: { readFrom: vi.fn(() => ({ text: commandError, lossy: false })) },
+      stderr: { readFrom: () => ({ text: '', lossy: false }) },
+    },
+  }))
+  await expect(workflow.tool.execute({ operation_key: 'step-2' }, run(true))).resolves.toEqual({
+    exit_code: 1,
+    output: commandError.replace(workflowToken, '[credential]'),
+  })
 
   const forgeSource = tools.get('forge_source')!.tool
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source)).mockReturnValueOnce(response(sourceRepo))
