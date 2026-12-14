@@ -100,7 +100,8 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     receipt: {
       task: { task_id: scope.tracker.task_id },
       assignment: { ...scope.tracker, fencing_token: 7, lease_id: leaseId },
-      lease: { lease_id: leaseId, version: 3, holder_subject: scope.tracker.machine_subject },
+      binding: { machine_subject: scope.tracker.machine_subject },
+      lease: { lease_id: leaseId, version: 3, holder_subject: 'scheduler' },
     },
   }
   spawn.mockClear()
@@ -262,6 +263,15 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
     .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
   await expect(tracker.tool.execute({ action: 'start', document: '{"idempotency_key":"stale-start"}' }, run(true)))
+    .rejects.toThrow('The current Tracker delivery assignment or binding changed')
+  expect(spawn).toHaveBeenCalledTimes(2)
+
+  delivery.receipt.assignment.fencing_token = 7
+  delivery.receipt.binding.machine_subject = '99999999-9999-4999-8999-999999999999'
+  spawn.mockClear()
+  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
+    .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
+  await expect(tracker.tool.execute({ action: 'start', document: '{"idempotency_key":"foreign-start"}' }, run(true)))
     .rejects.toThrow('The current Tracker delivery assignment or binding changed')
   expect(spawn).toHaveBeenCalledTimes(2)
   spawn.mockClear()

@@ -480,11 +480,12 @@ export function apply(ctx: Context) {
           if (currentLifecycle.exit_code !== 0) return currentLifecycle
           const receipt = object(currentLifecycle.output).receipt
           if (!isObject(receipt)) throw new Error('Tracker returned no current delivery receipt')
-          const { assignment, lease } = receipt
+          const { assignment, binding, lease } = receipt
           if (!isObject(assignment) || !matchesAssignment(assignment, scope, 'fencing_token')
             || assignment.task_id !== scope.tracker.task_id
+            || !isObject(binding) || binding.machine_subject !== scope.tracker.machine_subject
             || !isObject(lease) || typeof assignment.lease_id !== 'string' || assignment.lease_id !== lease.lease_id
-            || lease.holder_subject !== scope.tracker.machine_subject || !positiveInteger(lease.version)) {
+            || !positiveInteger(lease.version)) {
             throw new Error('The current Tracker delivery assignment or binding changed')
           }
           body.fence = {
