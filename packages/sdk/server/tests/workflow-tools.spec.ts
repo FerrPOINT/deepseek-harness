@@ -85,7 +85,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce({ text: JSON.stringify({
     assignment: { ...scope.tracker, version: 8 },
   }), lossy: false })
-  await expect(workflow.tool.execute({ report: '{}', operation_key: 'step', expected_version: 1 }, run(true)))
+  await expect(workflow.tool.execute({ report: {}, operation_key: 'step', expected_version: 1 }, run(true)))
     .rejects.toThrow('Tracker assignment changed')
   expect(spawn).toHaveBeenCalledTimes(3)
   text.mockReturnValueOnce({ text: workflowToken, lossy: false })
@@ -105,6 +105,23 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const sourceRepo = { id: sourceId, namespace, public_name: 'fixture/repository' }
   const sourceCommit = 'a'.repeat(40)
   const response = (value: object) => ({ text: JSON.stringify(value), lossy: false })
+  const report = {
+    source: { request: 'Проверить «результат»', decisions: [] },
+    result: { artifacts: [{ name: 'design', content: { text: 'Кавычки "и" перенос\nстроки' } }], assumptions: [] },
+    unresolved: [],
+  }
+  text.mockReturnValueOnce(response(current))
+  await workflow.tool.execute({ report, operation_key: 'step-2', expected_version: 2 }, run(true))
+  const workflowWrite = spawn.mock.lastCall as unknown as typeof start
+  expect(workflowWrite[0].argv).toEqual(['/usr/local/bin/project-workflow', '--json', 'step',
+    '--task=MARKET-3', '--report', '-', '--operation-key=step-2', '--expected-version=2'])
+  expect(JSON.parse(workflowWrite[0].stdio.stdin.data)).toEqual(report)
+  await workflow.tool.execute({ operation_key: 'step-2' }, run(true))
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/project-workflow', '--json', 'history', '--task=MARKET-3', '--operation-key=step-2'],
+    env: { PROJECT_WORKFLOW_API_TOKEN: workflowToken, PROJECT_WORKFLOW_MODE: 'platform' },
+  }))
+
   const forgeSource = tools.get('forge_source')!.tool
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source)).mockReturnValueOnce(response(sourceRepo))
     .mockReturnValueOnce(response({ items: [{ sha: sourceCommit }] })).mockReturnValueOnce(response({ content: 'fixture' }))

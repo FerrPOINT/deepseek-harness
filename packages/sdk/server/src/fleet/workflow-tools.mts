@@ -615,11 +615,15 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'project_workflow',
-    description: 'Read the assigned Workflow phase or submit its phase report with the current version and operation key.',
+    description: 'Read the assigned Workflow phase, submit a phase report, or read the original receipt by operation key.',
     parameters: {
-      report: { type: 'string', description: 'Phase report JSON. Omit to read the current phase.' },
+      report: {
+        type: 'object',
+        additionalProperties: true,
+        description: 'Phase report object with source, result, and unresolved fields. Provide the object directly.',
+      },
       expected_version: { type: 'integer' },
-      operation_key: { type: 'string' },
+      operation_key: { type: 'string', description: 'Use alone to read the receipt of the original report.' },
       requirements_revision: { type: 'integer' },
       requirements_sha256: { type: 'string' },
     },
@@ -628,6 +632,10 @@ export function apply(ctx: Context) {
     async execute(args, exec) {
       const scope = requireScope(exec)
       const options = [`--task=${scope.workflow}`]
+      if (args.report === undefined && args.operation_key !== undefined) {
+        return execute([workflowProgram, '--json', 'history', ...options, `--operation-key=${args.operation_key}`],
+          workflowEnv, undefined, exec.signal)
+      }
       if (args.report !== undefined) {
         if (!positiveInteger(args.expected_version) || !args.operation_key) {
           throw new Error('Workflow reports require the exact phase version and operation key')
@@ -643,7 +651,7 @@ export function apply(ctx: Context) {
           options.push(`--requirements-revision=${args.requirements_revision}`, `--requirements-sha256=${args.requirements_sha256}`)
         }
       }
-      return execute([workflowProgram, '--json', 'step', ...options], workflowEnv, args.report, exec.signal)
+      return execute([workflowProgram, '--json', 'step', ...options], workflowEnv, JSON.stringify(args.report), exec.signal)
     },
   }), { when })
 }
