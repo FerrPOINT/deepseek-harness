@@ -1,0 +1,13 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/sdk/server/fleet-deploy/README.md
+/dsh-deployment-for-fleet:
+  en: 1cfd3fd26a8f5162
+  zh: a6b64dafbb03190a
+/dsh-deployment-for-fleet/image:
+  en: b509e9a776b4da7a
+  zh: c20b88ce2fbb160b
+/dsh-deployment-for-fleet/standalone-image-check-with-compose:
+  en: 0dbb9a38235f1ae3
+  zh: 338dd0857934b4d5

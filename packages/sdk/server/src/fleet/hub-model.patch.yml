@@ -1,0 +1,3 @@
+- insert:
+    - id: fleet-hub-model
+      name: ./hub-model.mjs

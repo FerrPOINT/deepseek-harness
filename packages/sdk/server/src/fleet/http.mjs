@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { setTimeout } from 'node:timers/promises'
-import { fleetTaskScope } from './task-scope.mjs'
+import { fleetResearchRun, fleetTaskScope } from './task-scope.mjs'
 
 const id = /^[a-zA-Z0-9_:.@/-]{1,255}$/
 const digest = /^[a-f0-9]{64}$/
@@ -59,7 +59,7 @@ async function readRequest(request, limit = 2 * 1024 * 1024) {
   return { value, requestHash: createHash('sha256').update(body).digest('hex') }
 }
 
-function capability({ deploymentId, revision, workflowProof, workflowTools, workspaceCommand }) {
+function capability({ deploymentId, revision, workflowProof, workflowTools, workspaceCommand, researchPolicySha256, signedHubCallback }) {
   return {
     object: 'dsh.api_server.capabilities',
     platform: 'dsh',
@@ -67,6 +67,7 @@ function capability({ deploymentId, revision, workflowProof, workflowTools, work
     deployment_revision: revision,
     ...(workflowProof === undefined ? {} : { workflow_environment_sha256: workflowProof }),
     ...(workspaceCommand ? { workspace_command_sha256: workspaceCommand.sha256 } : {}),
+    ...(researchPolicySha256 === undefined ? {} : { research_policy_sha256: researchPolicySha256 }),
     auth: { type: 'bearer', required: true },
     runtime: { mode: 'server_agent', tool_execution: 'server', split_runtime: false },
     features: {
@@ -84,6 +85,8 @@ function capability({ deploymentId, revision, workflowProof, workflowTools, work
       question_events: true,
       ...(workflowTools === true ? { workflow_task_binding: true } : {}),
       ...(workspaceCommand ? { workspace_command: true } : {}),
+      ...(researchPolicySha256 === undefined ? {} : { background_run_binding: true }),
+      ...(signedHubCallback === true ? { signed_hub_callback: true } : {}),
     },
     endpoints: workspaceCommand ? { ...endpoints, workspace_command: workspaceEndpoint } : endpoints,
   }
@@ -209,12 +212,14 @@ export function fleetHttpServer(config, peer, isReady) {
     const { session_id: sessionId, input } = value
     check(typeof sessionId === 'string' && id.test(sessionId) && typeof input === 'string'
       && input.trim() !== '' && Buffer.byteLength(input) <= 1024 * 1024, 400, 'Invalid Fleet input or session')
-    let taskScope
+    let taskScope, researchRun
     try {
       taskScope = fleetTaskScope(value.workflow_task, value.tracker_task, deploymentId)
+      researchRun = fleetResearchRun(sessionId, deploymentId)
     } catch {
-      throw new HttpError(422, 'Invalid Fleet task scope')
+      throw new HttpError(422, 'Invalid Fleet run scope')
     }
+    check(researchRun === undefined || taskScope === undefined, 422, 'Conflicting Fleet run scopes')
     const params = {
       key, input, sessionId, deploymentId, revision: requestedRevision, requestHash,
       ...(taskScope === undefined ? {} : { workflow_task: taskScope.workflow, tracker_task: taskScope.tracker }),
@@ -229,6 +234,7 @@ export function fleetHttpServer(config, peer, isReady) {
       check(requestedRevision === revision, 409, 'DSH configuration changed')
       check(Object.keys(value).every(field => runFields.has(field))
         && (taskScope === undefined || config.workflowTools === true)
+        && (researchRun === undefined || config.researchPolicySha256 !== undefined)
         && (value.model === undefined || value.model === model)
         && (value.provider === undefined || value.provider === provider), 422,
       'Run configuration differs from the configured DSH deployment')

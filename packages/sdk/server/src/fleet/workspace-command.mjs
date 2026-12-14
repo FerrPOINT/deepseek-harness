@@ -28,14 +28,12 @@ export async function prepareWorkspaceCommand(config, env, workflowTools) {
     throw new Error('Fleet workspace policy digest does not match the deployment')
   }
   await Promise.all(tools.map(path => access(path, constants.X_OK)))
-  Object.assign(env, git)
-
   return {
     sha256,
     execute(body, signal) {
       return new Promise((resolve, reject) => {
         const process = execFile(tools[0], ['-B', script, 'execute'], {
-          cwd: '/workspace', env: { ...env, FLEET_WORKSPACE_COMMANDS_ENABLED: '1' },
+          cwd: '/workspace', env: { ...env, ...git, FLEET_WORKSPACE_COMMANDS_ENABLED: '1' },
           timeout: 100_000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8', signal,
         }, (error, stdout) => {
           if (error) return reject(new Error('Fleet workspace command unavailable'))

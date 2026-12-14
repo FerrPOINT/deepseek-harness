@@ -43,6 +43,44 @@ function fleetPost(base: string, token: string, revision: string) {
   })
 }
 
+it('admits a research session only on its configured DSH deployment', async () => {
+  const token = 'fixture-research-bearer-'.padEnd(64, '0')
+  const revision = 'a'.repeat(64)
+  const deploymentId = '12345678-1234-4234-8234-123456789abc'
+  const run = '23456789-1234-4234-8234-123456789abc'
+  const body = { session_id: `fleet-background:${run}:${deploymentId}`, input: 'Read the assigned research.' }
+  const request = vi.fn(async (method: string, params: Record<string, unknown>) =>
+    method.endsWith('/lookup') ? { kind: 'not-found' } :
+      { kind: 'accepted', runId: 'fleet-run-' + 'e'.repeat(64), sessionId: params.sessionId,
+        revision: params.revision, replayed: false })
+  for (const researchPolicySha256 of [undefined, 'b'.repeat(64)]) {
+    const server = fleetHttpServer({ token, revision, deploymentId,
+      ...(researchPolicySha256 === undefined ? {} : { researchPolicySha256 }),
+      provider: 'fixture', model: 'fixture' }, { request }, () => true)
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    cleanups.push(async () => { server.closeAllConnections(); server.close(); await once(server, 'close') })
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('Missing test endpoint')
+    const base = `http://127.0.0.1:${address.port}`
+    const post = fleetPost(base, token, revision)
+    const capabilities = await (await fetch(base + '/v1/capabilities', {
+      headers: { Authorization: 'Bearer ' + token },
+    })).json()
+    expect(capabilities.research_policy_sha256).toBe(researchPolicySha256)
+    expect(capabilities.features.background_run_binding).toBe(researchPolicySha256 ? true : undefined)
+    expect((await post('/v1/runs', 'wrong-agent', {
+      ...body, session_id: `fleet-background:${run}:${run}`,
+    })).status).toBe(422)
+    const result = await post('/v1/runs', 'research-fixture', body)
+    expect(result.status).toBe(researchPolicySha256 ? 202 : 422)
+    if (researchPolicySha256) expect(result.headers.get('x-hermes-session-id')).toBe(body.session_id)
+  }
+  const submitted = request.mock.calls.filter(([method]) => method.endsWith('/submit'))
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]?.[1].sessionId).toBe(body.session_id)
+})
+
 it('advertises and invokes the workspace command only for the authenticated deployment revision', async () => {
   const token = 'fixture-workspace-bearer-'.padEnd(64, '0')
   const revision = 'a'.repeat(64)
@@ -52,7 +90,7 @@ it('advertises and invokes the workspace command only for the authenticated depl
   const execute = vi.fn(async () => ({ status: 200, stdout: 'original HEAD' }))
   for (const workspaceCommand of [undefined, { sha256: digest, execute }]) {
     const http = fleetHttpServer({ token, revision, deploymentId: 'fixture', provider: 'mock', model: 'mock',
-      workspaceCommand }, { request }, () => true)
+      ...(workspaceCommand === undefined ? {} : { workspaceCommand }) }, { request }, () => true)
     http.listen(0, '127.0.0.1')
     await once(http, 'listening')
     cleanups.push(async () => { http.closeAllConnections(); http.close(); await once(http, 'close') })

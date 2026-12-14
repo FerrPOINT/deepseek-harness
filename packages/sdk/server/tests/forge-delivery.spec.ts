@@ -1,0 +1,79 @@
+import { expect, it, vi } from 'vitest'
+import { executeForgeDelivery } from '../src/fleet/forge-delivery.mjs'
+import type { FleetTaskScope } from '../src/fleet/task-scope.mjs'
+
+it('submits only the accepted immutable publication for the active DevOps session', async () => {
+  const task = '11111111-1111-4111-8111-111111111111'
+  const workspace = '22222222-2222-4222-8222-222222222222'
+  const repository = '33333333-3333-4333-8333-333333333333'
+  const pr = '44444444-4444-4444-8444-444444444444'
+  const publication = '55555555-5555-4555-8555-555555555555'
+  const pipeline = '66666666-6666-4666-8666-666666666666'
+  const operation = '77777777-7777-4777-8777-777777777777'
+  const project = '88888888-8888-4888-8888-888888888888'
+  const actor = '99999999-9999-4999-8999-999999999999'
+  const head = 'a'.repeat(40)
+  const scope: FleetTaskScope = { workflow: 'devops', tracker: {
+    task_id: task, project_id: project, tracker_instance_id: project, agent_id: actor, assignment_id: actor,
+    execution_id: actor, machine_subject: actor, assignment_version: 7,
+  } }
+  const source = { development_workspace_id: workspace, repository_id: repository }
+  const candidate = {
+    tester: { output: { verdict: 'passed' } }, reviewer: { output: { verdict: 'approved' } }, developer: { result_id: task },
+    pulls: [{ repository_id: repository, pull_request_id: pr, head_sha: head, publication_operation_id: publication }],
+  }
+  const card = { id: workspace, project_id: project, repository_id: repository, tracker_project_id: project,
+    tracker_instance_id: project, profile: { checks: [
+      { key: 'publish', executor: 'forge-build', kind: 'build' }, { key: 'demo', executor: 'forge-delivery' },
+    ] } }
+  const session = { workspace_id: workspace, task_id: task, ended_at: null, owner_subject: actor, actor_id: actor,
+    started_at: '2026-01-01T10:00:00Z', machine_assignment: {
+      assignment_id: actor, execution_id: actor, agent_id: actor, task_id: task, machine_subject: actor, version: 7, stage: 'Deployment',
+    } }
+  const receipt = { id: operation, workspace_id: workspace, actor_id: actor, state: 'succeeded',
+    created_at: '2026-01-01T10:04:00Z',
+    request: { action: 'check', recipe: 'demo', source_commit: head, source_pipeline_id: pipeline } }
+  const respond = (value: object) => ({ exit_code: 0, output: JSON.stringify(value) })
+  const plan = vi.fn(async () => respond({ body_markdown: 'Ship the accepted artifact to the demo environment.' }))
+  let visibleHead = head
+  const forge = vi.fn(async (options: string[]) => {
+    switch (options[1]) {
+      case 'show':
+        if (options[0] === 'pipeline') return respond({ pipeline: { id: pipeline, project_id: project, git_ref: head, status: 'success' },
+          plan: { resolved_commit_sha: head } })
+        return respond({ workspace: card, session })
+      case 'for-task': return respond({ items: [{ id: pr, repository_id: repository, number: 2, status: 'merged', merge_commit_sha: 'b'.repeat(40) }] })
+      case 'review-context': return respond({ pull_request_id: pr, head_sha: visibleHead })
+      case 'operation':
+        if (options.at(-1) === publication) return respond({ id: publication, workspace_id: workspace, state: 'succeeded', pipeline_id: pipeline,
+          request: { action: 'check', recipe: 'publish', source_commit: head } })
+        return respond(receipt)
+      case 'check': return respond(receipt)
+      default: throw new Error(`Unexpected Forge arguments ${options.join(' ')}`)
+    }
+  })
+  const run = (args: Parameters<typeof executeForgeDelivery>[0]) => executeForgeDelivery(args, scope, source, candidate, forge, plan)
+  const deploy = { action: 'deploy', operation_id: operation, expected_version: 3, recipe: 'demo' } as const
+
+  candidate.tester.output.verdict = 'rework'
+  await expect(run(deploy)).rejects.toThrow('passing Tester')
+  candidate.tester.output.verdict = 'passed'
+  visibleHead = 'c'.repeat(40)
+  await expect(run(deploy)).rejects.toThrow('accepted Developer commit')
+  visibleHead = head
+  session.machine_assignment.version = 6
+  await expect(run(deploy)).rejects.toThrow('current DevOps assignment')
+  session.machine_assignment.version = 7
+  await expect(run({ ...deploy, recipe: 'publish' })).rejects.toThrow('published Forge delivery profile')
+  expect(plan).not.toHaveBeenCalled()
+  expect(forge.mock.calls.every(([options]) => options[1] !== 'check')).toBe(true)
+
+  await expect(run(deploy)).resolves.toEqual(respond(receipt))
+  expect(forge).toHaveBeenLastCalledWith(['dev-workspace', 'check', '--workspace', workspace, '--operation-id', operation,
+    '--expected-version', '3', '--recipe', 'demo', '--commit', head, '--source-pipeline', pipeline])
+  expect(plan).toHaveBeenCalledOnce()
+  await expect(run({ action: 'reconcile', operation_id: operation })).resolves.toEqual(respond(receipt))
+  expect(forge).toHaveBeenLastCalledWith(['dev-workspace', 'operation', '--workspace', workspace, '--operation-id', operation])
+  receipt.actor_id = project
+  await expect(run({ action: 'reconcile', operation_id: operation })).rejects.toThrow('accepted deployment')
+})

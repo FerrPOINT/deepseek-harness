@@ -49,6 +49,16 @@ export function fleetTaskScope(workflow: unknown, tracker: unknown, deploymentId
   return { workflow, tracker }
 }
 
+/** A research run owns its native session. The identity survives lookup and resumption. */
+export function fleetResearchRun(sessionId: string, deploymentId: string): string | undefined {
+  if (!sessionId.startsWith('fleet-background:')) return undefined
+  const [, run, agent, ...extra] = sessionId.split(':')
+  if (!isUuid(run) || !isUuid(agent) || agent !== deploymentId || extra.length !== 0) {
+    throw new TypeError('Invalid Fleet research session')
+  }
+  return run
+}
+
 /** Read the original Fleet admission from the run's own events. Injected user messages do not own it. */
 export function fleetRunAdmission(events: readonly SessionEvent[]) {
   for (const event of events) {
