@@ -18,6 +18,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   vi.stubEnv('TASKTRACKER_TOKEN', trackerToken)
   vi.stubEnv('PROJECT_WORKFLOW_API_TOKEN', workflowToken)
   vi.stubEnv('CICD_API_TOKEN', forgeToken)
+  vi.stubEnv('WIKI_TOKEN', 'fixture-wiki-token')
   const tools = new Map<string, { tool: ToolDefinition; options: ToolRegistrationOptions }>()
   const register = (tool: ToolDefinition, options: ToolRegistrationOptions) => {
     tools.set(tool.name, { tool, options })
@@ -96,6 +97,37 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
 
   const leaseId = '77777777-7777-4777-8777-777777777777'
   const current = { stage: 'Analysis', assignment: { ...scope.tracker, version: 7 } }
+  const planning = { ...current, status: 'InProgress' }
+  const namespace = { namespace_id: '88888888-6888-4888-8888-888888888888', registry_instance_id: '88888888-9888-4888-8888-888888888888' }
+  const sourceId = '77777777-6777-4777-8777-777777777777'
+  const source = { binding: { ...scope.tracker, root_task_id: scope.tracker.task_id,
+    repository_id: sourceId, namespace, base_ref: 'refs/heads/main' } }
+  const sourceRepo = { id: sourceId, namespace, public_name: 'fixture/repository' }
+  const sourceCommit = 'a'.repeat(40)
+  const response = (value: object) => ({ text: JSON.stringify(value), lossy: false })
+  const forgeSource = tools.get('forge_source')!.tool
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source)).mockReturnValueOnce(response(sourceRepo))
+    .mockReturnValueOnce(response({ items: [{ sha: sourceCommit }] })).mockReturnValueOnce(response({ content: 'fixture' }))
+  await expect(forgeSource.execute({ action: 'blob', commit: sourceCommit, path: 'README.md' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: '{"content":"fixture"}' })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'blob', '--repo', sourceRepo.public_name,
+      '--git-ref', sourceCommit, '--path', 'README.md'], env: { CICD_API_TOKEN: forgeToken },
+  }))
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source))
+    .mockReturnValueOnce(response({ ...sourceRepo, namespace: { ...namespace, namespace_id: sourceId } }))
+  await expect(forgeSource.execute({ action: 'context' }, run(true))).rejects.toThrow('differs from the Tracker source binding')
+
+  const wikiProject = tools.get('wiki_project')!.tool
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response({ spaces: [{ key: 'other', name: 'Other' }] }))
+    .mockReturnValueOnce(response({ projects: [{ lifecycle: { project: { project_id: sourceId }, archived: false } }], has_more: false }))
+  await expect(wikiProject.execute({}, run(true))).resolves.toEqual({ exit_code: 0,
+    output: JSON.stringify({ project_id: scope.tracker.project_id, spaces: [] }) })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/wiki', '--output', 'json', 'space', 'project-contexts', 'other', '--limit', '50', '--offset', '0'],
+    env: { WIKI_TOKEN: 'fixture-wiki-token' },
+  }))
+
   const delivery = {
     receipt: {
       task: { task_id: scope.tracker.task_id },

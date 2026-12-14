@@ -18,7 +18,7 @@ const request = {
 const admission = {
   deploymentId, revision: descriptor.revision, sessionId: `fleet-background:${researchId}:${deploymentId}`,
 }
-const agent = (identity = admission) => ({
+const agent = (identity: typeof admission & { taskScope?: unknown } = admission) => ({
   session: {
     id: nativeRun,
     ownEvents: () => [{

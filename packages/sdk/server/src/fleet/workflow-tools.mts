@@ -77,6 +77,12 @@ function currentContext(value: string, scope: FleetTaskScope) {
   return context
 }
 
+function requirePlanning(context: Record<string, unknown>) {
+  if ((context.stage !== 'Analysis' && context.stage !== 'Architecture') || context.status !== 'InProgress') {
+    throw new Error('Project source reads require the current active Analysis or Architecture assignment')
+  }
+}
+
 async function withArtifactFile<T>(name: string, use: (file: string) => Promise<T>): Promise<T> {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-tracker-artifact-'))
   const file = join(directory, name)
@@ -157,6 +163,107 @@ export function apply(ctx: Context) {
 
   const readContext = (scope: FleetTaskScope, signal: AbortSignal) =>
     execute([trackerProgram, 'sdlc', 'context', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
+
+  if (forgeToken) ctx.tools.register(defineTool({
+    name: 'forge_source',
+    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context before requesting tree or blob by its exact commit.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['context', 'tree', 'blob'] },
+      commit: { type: 'string', description: 'Exact base commit returned by context.' },
+      path: { type: 'string', description: 'Relative repository path, required for blob and optional for tree.' },
+      offset: { type: 'integer', description: 'Zero-based tree item offset.' },
+    },
+    output,
+    timeoutMs: 120000,
+    async execute(args, exec) {
+      const scope = requireScope(exec)
+      const context = await readContext(scope, exec.signal)
+      if (context.exit_code !== 0) return context
+      requirePlanning(currentContext(context.output, scope))
+      const source = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, exec.signal)
+      if (source.exit_code !== 0) return source
+      const binding = object(source.output).binding
+      if (!isObject(binding) || binding.task_id !== scope.tracker.task_id || binding.root_task_id !== scope.tracker.task_id
+        || binding.project_id !== scope.tracker.project_id || binding.tracker_instance_id !== scope.tracker.tracker_instance_id
+        || !isObject(binding.namespace) || typeof binding.repository_id !== 'string' || !uuidPattern.test(binding.repository_id)
+        || typeof binding.base_ref !== 'string' || !binding.base_ref.startsWith('refs/heads/')) {
+        throw new Error('Tracker returned no verified repository for this assignment')
+      }
+      const cli = (arguments_: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', ...arguments_],
+        { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
+      const repository = await cli(['get', '--id', binding.repository_id])
+      if (repository.exit_code !== 0) return repository
+      const repo = object(repository.output)
+      if (repo.id !== binding.repository_id || !isObject(repo.namespace)
+        || repo.namespace.namespace_id !== binding.namespace.namespace_id
+        || repo.namespace.registry_instance_id !== binding.namespace.registry_instance_id
+        || typeof repo.public_name !== 'string' || !/^[\w][\w.-]*\/[\w][\w.-]*$/.test(repo.public_name)) {
+        throw new Error('Forge repository differs from the Tracker source binding')
+      }
+      const head = await cli(['commits', '--repo', repo.public_name, '--branch', binding.base_ref.slice('refs/heads/'.length), '--limit', '1'])
+      if (head.exit_code !== 0) return head
+      const commits = object(head.output).items
+      const commit = Array.isArray(commits) && commits[0]?.sha
+      if (typeof commit !== 'string' || !/^[a-f0-9]{40}$/.test(commit)) throw new Error('Forge base branch has no readable commit')
+      if (args.action === 'context') return { exit_code: 0, output: JSON.stringify({
+        repository_id: repo.id, repository: repo.public_name, ref: binding.base_ref, commit,
+      }) }
+      if (args.commit !== commit) throw new Error('Forge base branch changed or the exact commit was omitted; read context')
+      const path = args.path ?? ''
+      if ((args.action === 'blob' && !path) || (path && path.split('/').some(part => !part || part === '.' || part === '..'))
+        || path.length > 1024 || /[\\\p{Cc}]/u.test(path)) throw new Error('Invalid repository path')
+      const command = [args.action, '--repo', repo.public_name, '--git-ref', commit]
+      if (path) command.push('--path', path)
+      if (args.action === 'tree') command.push('--limit', '20', '--offset', String(args.offset ?? 0))
+      return cli(command)
+    },
+  }), { when: withoutCheckout })
+
+  if (wikiToken) ctx.tools.register(defineTool({
+    name: 'wiki_project',
+    description: 'List Wiki spaces linked to the active Analysis or Architecture project, or search a linked space for published project material.',
+    parameters: {
+      query: { type: 'string', description: 'Omit to list linked spaces. Use a short search query to search the selected space.' },
+      space: { type: 'string', description: 'Exact space key from the linked space list.' },
+      offset: { type: 'integer', description: 'Zero-based search result offset.' },
+    },
+    output,
+    timeoutMs: 120000,
+    async execute(args, exec) {
+      const scope = requireScope(exec)
+      const context = await readContext(scope, exec.signal)
+      if (context.exit_code !== 0) return context
+      requirePlanning(currentContext(context.output, scope))
+      const cli = (arguments_: string[]) => execute(['/usr/local/bin/wiki', '--output', 'json', ...arguments_],
+        { WIKI_TOKEN: wikiToken }, undefined, exec.signal)
+      const available = await cli(['space', 'list'])
+      if (available.exit_code !== 0) return available
+      const spaces = object(available.output).spaces
+      if (!Array.isArray(spaces) || spaces.length > 32) throw new Error('Wiki space list is unavailable or too large')
+      const linked: { key: string; name: unknown }[] = []
+      for (const space of spaces) {
+        if (!isObject(space) || typeof space.key !== 'string' || !/^[\w.-]{1,128}$/.test(space.key)) {
+          throw new Error('Wiki returned an invalid space')
+        }
+        for (let offset = 0; ; offset += 50) {
+          const response = await cli(['space', 'project-contexts', space.key, '--limit', '50', '--offset', String(offset)])
+          if (response.exit_code !== 0) return response
+          const page = object(response.output)
+          if (!Array.isArray(page.projects) || typeof page.has_more !== 'boolean') throw new Error('Wiki returned invalid project links')
+          if (page.projects.some(entry => isObject(entry?.lifecycle?.project)
+            && entry.lifecycle.project.project_id === scope.tracker.project_id && entry.lifecycle.archived === false)) {
+            linked.push({ key: space.key, name: space.name })
+            break
+          }
+          if (!page.has_more) break
+        }
+      }
+      if (args.query === undefined) return { exit_code: 0, output: JSON.stringify({ project_id: scope.tracker.project_id, spaces: linked }) }
+      if (!args.query.trim() || args.query.length > 200 || /\p{Cc}/u.test(args.query)
+        || !args.space || !linked.some(space => space.key === args.space)) throw new Error('Search requires a query and a linked Wiki space')
+      return cli(['search', 'query', '--space', args.space, '--limit', '20', '--offset', String(args.offset ?? 0), '--', args.query])
+    },
+  }), { when: withoutCheckout })
 
   if (forgeToken) {
     ctx.tools.register(defineTool({
