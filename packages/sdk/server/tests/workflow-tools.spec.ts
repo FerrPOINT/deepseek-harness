@@ -25,10 +25,11 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     return () => { tools.delete(tool.name) }
   }
   const text = vi.fn(() => ({ text: '{}', lossy: false }))
-  const spawn = vi.fn((_spec: SubprocessSpawnSpec) => ({
+  const originalSpawn = (_spec: SubprocessSpawnSpec) => ({
     done: Promise.resolve({ exitCode: 0 }),
     collected: { stdout: { readFrom: text }, stderr: { readFrom: () => ({ text: '', lossy: false }) } },
-  }))
+  })
+  const spawn = vi.fn(originalSpawn)
   apply({ tools: { register }, subprocess: { spawn } } as unknown as Context)
   const tracker = tools.get('task_tracker')!
   const workflow = tools.get('project_workflow')!
@@ -222,14 +223,15 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     .mockReturnValueOnce({ text: JSON.stringify(saved), lossy: false })
   let temporaryFile = ''
   spawn.mockImplementationOnce(spawn.getMockImplementation()!)
-    .mockImplementationOnce(({ argv, env }) => {
+    .mockImplementationOnce((spec) => {
+      const { argv, env } = spec
       temporaryFile = argv.at(-1)!
       expect(argv.slice(0, -1)).toEqual(['/usr/local/bin/task-tracker', 'attachment', 'upload',
         '--issue', scope.tracker.task_id, '--file'])
       expect(env).toEqual({ TASKTRACKER_TOKEN: trackerToken })
       expect(basename(temporaryFile)).toBe(artifact.file_name)
       expect(readFileSync(temporaryFile, 'utf8')).toBe(artifact.content)
-      return { done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: text } } }
+      return originalSpawn(spec)
     })
   await expect(tracker.tool.execute(artifact, run(true))).resolves.toEqual({ exit_code: 0, output: JSON.stringify(saved) })
   expect(existsSync(dirname(temporaryFile))).toBe(false)
@@ -263,7 +265,6 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     .mockReturnValueOnce({ text: JSON.stringify({ attachments: [{ id: 'another' }], total: 2 }), lossy: false })
     .mockReturnValueOnce({ text: JSON.stringify({ attachments: [saved], total: 2 }), lossy: false })
     .mockReturnValueOnce({ text: '{}', lossy: false })
-  const originalSpawn = spawn.getMockImplementation()!
   spawn.mockClear().mockImplementationOnce(originalSpawn).mockImplementationOnce(originalSpawn).mockImplementationOnce(originalSpawn)
     .mockImplementationOnce((spec) => {
       temporaryFile = spec.argv.at(-1)!
