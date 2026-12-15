@@ -54,7 +54,9 @@ it('submits only the accepted immutable publication for the active DevOps sessio
       case 'for-task': return respond({ items: [pull()] })
       case 'review-context': return respond({ pull_request_id: pr, head_sha: visibleHead })
       case 'get':
-        return options[0] === 'repository' ? respond({ id: repository, public_name: repoName }) : respond(pull())
+        return options[0] === 'repository'
+          ? respond({ id: repository, public_name: repoName })
+          : { exit_code: 5, output: 'The DevOps assignment cannot read a PR through the repository route.' }
       case 'compare':
         return respond({ head: mergedHead, merge_base: mergeBase, total: 0, patch_truncated: false, patch: '' })
       case 'merge':
@@ -93,12 +95,17 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   prStatus = 'open'
   await expect(run(deploy)).rejects.toThrow('cannot be confirmed')
   expect(forge.mock.calls.every(([options]) => options[1] !== 'merge')).toBe(true)
+  forge.mockClear()
   const merged = await run({ action: 'merge' })
   expect(JSON.parse(merged.output) as unknown).toEqual(expect.objectContaining({
     merges: [expect.objectContaining({
       repository_id: repository, pull_request_id: pr, head_sha: head, merge_commit_sha: mergedHead,
     })],
   }))
+  expect(forge.mock.calls.filter(([options]) => options[0] === 'pr' && options[1] === 'for-task')).toEqual([
+    [['pr', 'for-task', '--tracker-instance-id', trackerNamespace, '--task-id', task]],
+    [['pr', 'for-task', '--tracker-instance-id', trackerNamespace, '--task-id', task]],
+  ])
   await run({ action: 'merge' })
   expect(forge.mock.calls.filter(([options]) => options[1] === 'merge')).toEqual([
     [['pr', 'merge', '--repo', repoName, '--number', '2']],

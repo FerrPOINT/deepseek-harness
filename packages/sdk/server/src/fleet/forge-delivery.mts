@@ -110,7 +110,8 @@ async function sourcePublication(
 async function confirmedMerges(
   candidate: Candidate, trackerArgs: string[], forge: Cli, merge: boolean,
 ) {
-  const listed = await forge(['pr', 'for-task', ...trackerArgs])
+  const taskPulls = ['pr', 'for-task', ...trackerArgs]
+  const listed = await forge(taskPulls)
   if (listed.exit_code !== 0) return { failure: listed } as const
   const linked = list(json(listed).items)
   const checked = []
@@ -141,16 +142,16 @@ async function confirmedMerges(
 
   const merges = []
   for (const { item, id, repository, name, number, head } of checked) {
-    let merged = item
+    let merged: typeof item | undefined = item
     if (item.status === 'open') {
       // Forge fences the mutation against the currently accepted tested head and DevOps session.
       const requested = await forge(['pr', 'merge', '--repo', name, '--number', number])
-      const observed = await forge(['pr', 'get', '--repo', name, '--number', number])
+      const observed = await forge(taskPulls)
       if (observed.exit_code !== 0) return { failure: observed } as const
-      merged = json(observed)
-      if (merged.status !== 'merged' && requested.exit_code !== 0) return { failure: requested } as const
+      merged = list(json(observed).items).find(entry => entry.repository_id === repository && entry.id === id)
+      if (merged?.status !== 'merged' && requested.exit_code !== 0) return { failure: requested } as const
     }
-    if (merged.id !== id || merged.repository_id !== repository || merged.status !== 'merged') {
+    if (merged?.id !== id || merged.repository_id !== repository || merged.status !== 'merged') {
       throw new Error('Forge did not confirm the accepted pull request merge')
     }
     const mergeCommit = field(merged.merge_commit_sha, sha, 'Forge did not return the merge commit')
