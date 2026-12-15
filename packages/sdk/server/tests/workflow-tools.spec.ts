@@ -342,6 +342,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   expect(spawn).toHaveBeenCalledTimes(1)
 
   const forgeSession = '11111111-2222-4333-8444-555555555555'
+  const forgeTrackerInstance = '44444444-2222-4333-8444-555555555555'
   const workspace = '22222222-2222-4333-8444-555555555555'
   const repository = '33333333-2222-4333-8444-555555555555'
   const developer = { ...scope, tracker: { ...scope.tracker, forge_session_id: forgeSession } }
@@ -351,14 +352,16 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     source_binding: {
       task_id: scope.tracker.task_id, root_task_id: scope.tracker.task_id, project_id: scope.tracker.project_id,
       tracker_instance_id: scope.tracker.tracker_instance_id, development_workspace_id: workspace, repository_id: repository,
-      candidate_ref: `refs/heads/sdlc/${scope.tracker.task_id}`, base_ref: 'refs/heads/main',
+      candidate_ref: `refs/heads/sdlc/${scope.tracker.task_id}`, base_ref: 'refs/heads/main', source_hash: 'b'.repeat(64),
     },
   }
   const forgeDetails = {
     workspace: { id: workspace, repository_id: repository, tracker_project_id: scope.tracker.project_id,
-      tracker_instance_id: scope.tracker.tracker_instance_id },
+      tracker_instance_id: forgeTrackerInstance },
     session: { id: forgeSession, workspace_id: workspace, task_id: scope.tracker.task_id,
-      owner_subject: scope.tracker.machine_subject, ended_at: null },
+      owner_subject: scope.tracker.machine_subject, ended_at: null, machine_assignment: {
+        ...scope.tracker, version: 7, stage: 'Development', source: developerContext.source_binding,
+      } },
   }
   spawn.mockClear()
   await expect(forge.tool.execute({ action: 'workspace' }, run(false))).rejects.toThrow('No Fleet task assignment')
@@ -369,6 +372,20 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     .mockReturnValueOnce({ text: JSON.stringify({ ...forgeDetails, session: { ...forgeDetails.session, id: workspace } }), lossy: false })
   await expect(forge.tool.execute({ action: 'workspace' }, run(true, developer))).rejects.toThrow('Forge workspace or session')
   expect(spawn).toHaveBeenCalledTimes(2)
+
+  const mismatchedForgeSource = { ...forgeDetails, session: { ...forgeDetails.session, machine_assignment: {
+    ...forgeDetails.session.machine_assignment, source: { ...developerContext.source_binding, tracker_instance_id: forgeTrackerInstance },
+  } } }
+  text.mockReturnValueOnce(response(developerContext)).mockReturnValueOnce(response(mismatchedForgeSource))
+  await expect(forge.tool.execute({ action: 'workspace' }, run(true, developer))).rejects.toThrow('Forge workspace or session')
+
+  text.mockReturnValueOnce(response(developerContext)).mockReturnValueOnce(response(forgeDetails))
+    .mockReturnValueOnce(response({ items: [] }))
+  await forge.tool.execute({ action: 'pull_requests' }, run(true, developer))
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'pr', 'for-task', '--tracker-instance-id', forgeTrackerInstance,
+      '--task-id', scope.tracker.task_id],
+  }))
 
   text.mockReturnValueOnce({ text: JSON.stringify(developerContext), lossy: false })
     .mockReturnValueOnce({ text: JSON.stringify(forgeDetails), lossy: false })

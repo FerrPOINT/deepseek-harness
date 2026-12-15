@@ -12,23 +12,26 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   const operation = '77777777-7777-4777-8777-777777777777'
   const project = '88888888-8888-4888-8888-888888888888'
   const actor = '99999999-9999-4999-8999-999999999999'
+  const trackerNamespace = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
   const head = 'a'.repeat(40)
   const scope: FleetTaskScope = { workflow: 'devops', tracker: {
     task_id: task, project_id: project, tracker_instance_id: project, agent_id: actor, assignment_id: actor,
     execution_id: actor, machine_subject: actor, assignment_version: 7,
   } }
-  const source = { development_workspace_id: workspace, repository_id: repository }
+  const source = { task_id: task, project_id: project, tracker_instance_id: project, development_workspace_id: workspace,
+    repository_id: repository, source_hash: 'd'.repeat(64) }
   const candidate = {
     tester: { output: { verdict: 'passed' } }, reviewer: { output: { verdict: 'approved' } }, developer: { result_id: task },
     pulls: [{ repository_id: repository, pull_request_id: pr, head_sha: head, publication_operation_id: publication }],
   }
   const card = { id: workspace, project_id: project, repository_id: repository, tracker_project_id: project,
-    tracker_instance_id: project, profile: { checks: [
+    tracker_instance_id: trackerNamespace, profile: { checks: [
       { key: 'publish', executor: 'forge-build', kind: 'build' }, { key: 'demo', executor: 'forge-delivery' },
     ] } }
   const session = { workspace_id: workspace, task_id: task, ended_at: null, owner_subject: actor, actor_id: actor,
     started_at: '2026-01-01T10:00:00Z', machine_assignment: {
       assignment_id: actor, execution_id: actor, agent_id: actor, task_id: task, machine_subject: actor, version: 7, stage: 'Deployment',
+      source: { ...source },
     } }
   const receipt = { id: operation, workspace_id: workspace, actor_id: actor, state: 'succeeded',
     created_at: '2026-01-01T10:04:00Z',
@@ -64,11 +67,15 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   session.machine_assignment.version = 6
   await expect(run(deploy)).rejects.toThrow('current DevOps assignment')
   session.machine_assignment.version = 7
+  session.machine_assignment.source.source_hash = 'e'.repeat(64)
+  await expect(run(deploy)).rejects.toThrow('current DevOps assignment')
+  session.machine_assignment.source.source_hash = source.source_hash
   await expect(run({ ...deploy, recipe: 'publish' })).rejects.toThrow('published Forge delivery profile')
   expect(plan).not.toHaveBeenCalled()
   expect(forge.mock.calls.every(([options]) => options[1] !== 'check')).toBe(true)
 
   await expect(run(deploy)).resolves.toEqual(respond(receipt))
+  expect(forge).toHaveBeenCalledWith(['pr', 'for-task', '--tracker-instance-id', trackerNamespace, '--task-id', task])
   expect(forge).toHaveBeenLastCalledWith(['dev-workspace', 'check', '--workspace', workspace, '--operation-id', operation,
     '--expected-version', '3', '--recipe', 'demo', '--commit', head, '--source-pipeline', pipeline])
   expect(plan).toHaveBeenCalledOnce()

@@ -26,6 +26,7 @@ const git = '/usr/bin/git'
 const workspaceRoot = '/workspace'
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const sha = /^[a-f0-9]{40}$/
+const sha256 = /^[a-f0-9]{64}$/
 const relativeCheckout = /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/
 
 function record(value: unknown): Record<string, unknown> {
@@ -38,35 +39,50 @@ function string(value: unknown, pattern: RegExp, message: string): string {
   return value
 }
 
-function bindingFor(scope: FleetTaskScope, context: Record<string, unknown>) {
-  if (!scope.tracker.forge_session_id || context.status !== 'InProgress'
-    || (context.stage !== 'Development' && context.stage !== 'Rework')) {
-    throw new Error('Forge commands require an active Developer assignment')
+export async function readAssignedForgeWorkspace(
+  source: Record<string, unknown>, scope: FleetTaskScope, cli: (options: string[]) => Promise<CommandResult>,
+) {
+  if (source.task_id !== scope.tracker.task_id || source.project_id !== scope.tracker.project_id
+    || source.tracker_instance_id !== scope.tracker.tracker_instance_id) {
+    throw new Error('Tracker source binding does not match the current assignment')
   }
-  const binding = record(context.source_binding)
-  if (binding.task_id !== scope.tracker.task_id || binding.project_id !== scope.tracker.project_id
-    || binding.tracker_instance_id !== scope.tracker.tracker_instance_id || binding.root_task_id !== context.root_task_id
-    || binding.candidate_ref !== `refs/heads/sdlc/${scope.tracker.task_id}`) {
-    throw new Error('Tracker source binding does not match the Developer assignment')
+  const workspace = string(source.development_workspace_id, uuid, 'Tracker returned no assigned Forge workspace')
+  const repository = string(source.repository_id, uuid, 'Tracker returned no assigned Forge repository')
+  const response = await cli(['dev-workspace', 'show', '--workspace', workspace])
+  if (response.exit_code !== 0) return { failure: response } as const
+  const details = record(JSON.parse(response.output))
+  const card = record(details.workspace)
+  if (card.id !== workspace || card.repository_id !== repository || card.tracker_project_id !== scope.tracker.project_id) {
+    throw new Error('Forge workspace differs from the accepted Tracker source')
   }
-  return {
-    workspace: string(binding.development_workspace_id, uuid, 'Tracker returned no assigned Forge workspace'),
-    repository: string(binding.repository_id, uuid, 'Tracker returned no assigned Forge repository'),
-    candidate: String(binding.candidate_ref),
-    base: string(binding.base_ref, /^refs\/heads\/[^\p{Cc}]+$/u, 'Tracker returned no Forge base branch'),
-  }
+  // The Forge task catalog indexes PRs by Tracker's namespace identity.
+  const tracker = string(card.tracker_instance_id, uuid, 'Forge returned no Tracker namespace instance')
+  const trackerArgs = ['--tracker-instance-id', tracker, '--task-id', scope.tracker.task_id]
+  return { workspace, repository, details, card, response, trackerArgs } as const
 }
 
-function checkSession(detail: Record<string, unknown>, scope: FleetTaskScope, workspace: string, repository: string) {
-  const card = record(detail.workspace)
+export function forgeSessionMatchesSource(assignment: Record<string, unknown>, source: Record<string, unknown>) {
+  const saved = record(assignment.source)
+  return typeof source.source_hash === 'string' && sha256.test(source.source_hash)
+    && saved.source_hash === source.source_hash && saved.tracker_instance_id === source.tracker_instance_id
+    && saved.project_id === source.project_id && saved.task_id === source.task_id
+    && saved.repository_id === source.repository_id && saved.development_workspace_id === source.development_workspace_id
+}
+
+function checkSession(detail: Record<string, unknown>, scope: FleetTaskScope, workspace: string,
+  source: Record<string, unknown>, stage: unknown,
+) {
   const session = record(detail.session)
-  if (card.id !== workspace || card.repository_id !== repository || card.tracker_project_id !== scope.tracker.project_id
-    || card.tracker_instance_id !== scope.tracker.tracker_instance_id || session.id !== scope.tracker.forge_session_id
-    || session.workspace_id !== workspace || session.task_id !== scope.tracker.task_id
-    || session.owner_subject !== scope.tracker.machine_subject || session.ended_at !== null) {
+  const assignment = record(session.machine_assignment)
+  if (session.id !== scope.tracker.forge_session_id || session.workspace_id !== workspace
+    || session.task_id !== scope.tracker.task_id || session.owner_subject !== scope.tracker.machine_subject
+    || session.ended_at !== null || assignment.assignment_id !== scope.tracker.assignment_id
+    || assignment.execution_id !== scope.tracker.execution_id || assignment.agent_id !== scope.tracker.agent_id
+    || assignment.task_id !== scope.tracker.task_id || assignment.machine_subject !== scope.tracker.machine_subject
+    || assignment.version !== scope.tracker.assignment_version || assignment.stage !== stage
+    || !forgeSessionMatchesSource(assignment, source)) {
     throw new Error('Forge workspace or session does not match the Developer assignment')
   }
-  return card
 }
 
 function list(value: unknown): Record<string, unknown>[] {
@@ -90,30 +106,39 @@ async function gitEnvironment(token: string, signal: AbortSignal): Promise<NodeJ
 export async function executeForgeWorkspace(
   args: ForgeArgs, scope: FleetTaskScope, context: Record<string, unknown>, token: string, signal: AbortSignal, execute: Execute,
 ): Promise<CommandResult> {
-  const binding = bindingFor(scope, context)
+  if (!scope.tracker.forge_session_id || context.status !== 'InProgress'
+    || (context.stage !== 'Development' && context.stage !== 'Rework')) {
+    throw new Error('Forge commands require an active Developer assignment')
+  }
+  const taskSource = record(context.source_binding)
+  const candidate = `refs/heads/sdlc/${scope.tracker.task_id}`
+  if (taskSource.root_task_id !== context.root_task_id || taskSource.candidate_ref !== candidate) {
+    throw new Error('Tracker source binding does not match the Developer assignment')
+  }
+  const base = string(taskSource.base_ref, /^refs\/heads\/[^\p{Cc}]+$/u, 'Tracker returned no Forge base branch')
   const forgeEnv = { CICD_API_TOKEN: token }
   const cli = (options: string[], input?: string) => execute([forge, '--output', 'json', ...options], forgeEnv, input, signal)
+  const found = await readAssignedForgeWorkspace(taskSource, scope, cli)
+  if ('failure' in found) return found.failure
+  const { workspace, repository: repositoryId, details, card, response, trackerArgs } = found
+  checkSession(details, scope, workspace, taskSource, context.stage)
   const workspaceCli = (action: string, options: string[] = []) =>
-    cli(['dev-workspace', action, '--workspace', binding.workspace, ...options])
-  const details = await workspaceCli('show')
-  if (details.exit_code !== 0) return details
-  const card = checkSession(record(JSON.parse(details.output)), scope, binding.workspace, binding.repository)
-  if (args.action === 'workspace') return details
+    cli(['dev-workspace', action, '--workspace', workspace, ...options])
+  if (args.action === 'workspace') return response
 
   if (args.action === 'operation') {
     return workspaceCli('operation', ['--operation-id', string(args.operation_id, uuid, 'Use the original Forge operation UUID')])
   }
-  const trackerArgs = ['--tracker-instance-id', scope.tracker.tracker_instance_id, '--task-id', scope.tracker.task_id]
   if (args.action === 'pull_requests') return cli(['pr', 'for-task', ...trackerArgs])
   if (args.action === 'create_pr') {
-    const repository = await cli(['repository', 'get', '--id', binding.repository])
+    const repository = await cli(['repository', 'get', '--id', repositoryId])
     if (repository.exit_code !== 0) return repository
     const metadata = record(JSON.parse(repository.output))
-    if (metadata.id !== binding.repository) throw new Error('Forge returned a different repository')
+    if (metadata.id !== repositoryId) throw new Error('Forge returned a different repository')
     const name = string(metadata.public_name, /^[\w.-]+\/[\w.-]+$/, 'Forge returned no qualified repository name')
     const title = string(args.title, /^[^\p{Cc}]{1,250}$/u, 'Use a nonempty pull request title')
     return cli(['pr', 'create', '--repo', name, ...trackerArgs, '--title', title,
-      `--source-branch=${binding.candidate.slice('refs/heads/'.length)}`, `--target-branch=${binding.base.slice('refs/heads/'.length)}`,
+      `--source-branch=${candidate.slice('refs/heads/'.length)}`, `--target-branch=${base.slice('refs/heads/'.length)}`,
       '--from-file', '-'], args.description ?? '')
   }
 
@@ -129,15 +154,15 @@ export async function executeForgeWorkspace(
       return workspaceCli('check', [...options, '--recipe', recipe, '--commit', commit])
     }
     const prepared = list(card.sources)
-    if (!prepared.some(source => source.repository_id === binding.repository)) {
+    if (!prepared.some(source => source.repository_id === repositoryId)) {
       throw new Error('Forge workspace has no prepared candidate repository')
     }
     const sources = prepared.flatMap(source => {
       const key = string(source.key, /^[\w.-]{1,128}$/, 'Forge returned an invalid source key')
-      const selected = source.repository_id === binding.repository ? commit : string(source.commit, sha, 'Forge source SHA missing')
+      const selected = source.repository_id === repositoryId ? commit : string(source.commit, sha, 'Forge source SHA missing')
       return ['--source', `${key}=${selected}`]
     })
-    return execute([forge, '--output', 'json', 'dev-workspace', 'prepare', '--workspace', binding.workspace, ...options,
+    return execute([forge, '--output', 'json', 'dev-workspace', 'prepare', '--workspace', workspace, ...options,
       '--root', workspaceRoot, '--source-helper', '/opt/pdlc-workspace/bin/pdlc-dev-workspace-operator', ...sources],
     await gitEnvironment(token, signal), undefined, signal)
   }
@@ -146,10 +171,10 @@ export async function executeForgeWorkspace(
   const profiles = await cli(['dev-workspace', 'profiles', '--project', project])
   if (profiles.exit_code !== 0) return profiles
   const profile = list(record(JSON.parse(profiles.output)).items).find(item =>
-    item.id === card.catalog_target_id && item.profile_hash === card.profile_hash && item.repository_id === binding.repository)
+    item.id === card.catalog_target_id && item.profile_hash === card.profile_hash && item.repository_id === repositoryId)
   if (!profile) throw new Error('Forge published workspace profile changed')
   if (args.action === 'profiles') return { exit_code: 0, output: JSON.stringify(profile) }
-  const source = list(profile.repositories).find(item => item.repository_id === binding.repository)
+  const source = list(profile.repositories).find(item => item.repository_id === repositoryId)
   if (!source) throw new Error('Forge profile has no candidate repository')
   const remote = new URL(String(source.clone_url))
   if (remote.origin !== process.env.CICD_GIT_ORIGIN?.replace(/\/$/, '') || remote.username || remote.password
@@ -164,9 +189,9 @@ export async function executeForgeWorkspace(
     const initEnv = { GIT_CONFIG_GLOBAL: env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: env.GIT_CONFIG_SYSTEM }
     const initialized = await execute([git, 'init', '--bare', '--template=', directory], initEnv, undefined, signal)
     if (initialized.exit_code !== 0) return initialized
-    const command = [git, `--git-dir=${directory}`, '-c', `credential.username=workspace-${binding.workspace}`]
+    const command = [git, `--git-dir=${directory}`, '-c', `credential.username=workspace-${workspace}`]
     if (args.action === 'remote_head') {
-      return await execute([...command, 'ls-remote', '--refs', remote.href, binding.candidate], env, undefined, signal)
+      return await execute([...command, 'ls-remote', '--refs', remote.href, candidate], env, undefined, signal)
     }
     const commit = string(args.commit, sha, 'Push the exact local candidate commit')
     const relative = string(source.checkout_path, relativeCheckout, 'Forge returned an invalid checkout path')
@@ -174,7 +199,7 @@ export async function executeForgeWorkspace(
     const objects = join(workspaceRoot, relative, '.git', 'objects')
     if (await realpath(objects) !== objects) throw new Error('Forge checkout object directory has changed')
     const isolated = { ...env, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects }
-    return await execute([...command, 'push', remote.href, `${commit}:${binding.candidate}`],
+    return await execute([...command, 'push', remote.href, `${commit}:${candidate}`],
       isolated, undefined, signal)
   } finally {
     await rm(directory, { recursive: true, force: true })

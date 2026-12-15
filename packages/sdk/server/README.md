@@ -106,6 +106,12 @@ An admitted run's `project_workflow` tool accepts a report object with
 passing it to the configured Workflow CLI. Omit the report to read the current
 phase. Pass only the original `operation_key` to read that report's receipt.
 
+For Forge tools, the Tracker source binding identifies the workspace and
+repository for the current assignment. The Forge workspace supplies the
+Tracker namespace ID used to create or read linked pull requests. Developer
+and DevOps operations verify the active Forge session against the assignment
+and its saved Tracker source.
+
 The managed client reads the exact run with `fleet/run/get { runId, after? }`.
 The response contains the current status, latest assistant text, and public
 events with native Session sequence numbers greater than `after`. Omitting

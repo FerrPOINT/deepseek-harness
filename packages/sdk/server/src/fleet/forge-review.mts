@@ -1,7 +1,7 @@
 import { mkdtemp, open, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { CommandResult } from './forge-workspace.mjs'
+import { readAssignedForgeWorkspace, type CommandResult } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 
 type ReviewAction = 'candidate' | 'pull_requests' | 'context' | 'patch' | 'tree' | 'blob' | 'checks'
@@ -121,7 +121,9 @@ export async function executeForgeReview(
     return { exit_code: 0, output: JSON.stringify({ reviewer: candidate.reviewer, developer: candidate.developer }) }
   }
   if (args.action === 'comment' && !reviewer) throw new Error('Only the active Reviewer can post Forge review comments')
-  const listed = await cli(['pr', 'for-task', '--tracker-instance-id', scope.tracker.tracker_instance_id, '--task-id', scope.tracker.task_id])
+  const found = await readAssignedForgeWorkspace(record(context.source_binding), scope, cli)
+  if ('failure' in found) return found.failure
+  const listed = await cli(['pr', 'for-task', ...found.trackerArgs])
   if (listed.exit_code !== 0 || args.action === 'pull_requests') return listed
   if (!args.repository_id || !uuid.test(args.repository_id) || !Number.isSafeInteger(args.number)
     || Number(args.number) < 1 || Number(args.number) > 0x7fff_ffff) {
