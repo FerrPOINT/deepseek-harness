@@ -363,6 +363,39 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
         ...scope.tracker, version: 7, stage: 'Development', source: developerContext.source_binding,
       } },
   }
+  const review = tools.get('forge_review')!.tool
+  const reviewContext = { ...current, stage: 'Review', status: 'InProgress', previous_result_id: repository, source_binding: null }
+  const reviewSource = {
+    state: 'bound',
+    binding: developerContext.source_binding,
+    current: { receipt: {
+      task: { task_id: scope.tracker.task_id, stage: 'Review', status: 'InProgress', previous_result_id: repository },
+      assignment: { ...scope.tracker, fencing_token: 7 },
+    } },
+  }
+  const pullRequests = { items: [{ id: leaseId, repository_id: repository, number: 2, status: 'open' }] }
+  spawn.mockClear()
+  text.mockReturnValueOnce(response(reviewContext)).mockReturnValueOnce(response(reviewSource))
+    .mockReturnValueOnce(response({ workspace: forgeDetails.workspace })).mockReturnValueOnce(response(pullRequests))
+  await expect(review.execute({ action: 'pull_requests' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(pullRequests) })
+  expect(spawn).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    argv: ['/usr/local/bin/task-tracker', 'sdlc', 'source', '--task', scope.tracker.task_id],
+    env: { TASKTRACKER_TOKEN: trackerToken },
+  }))
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'pr', 'for-task', '--tracker-instance-id', forgeTrackerInstance,
+      '--task-id', scope.tracker.task_id], env: { CICD_API_TOKEN: forgeToken },
+  }))
+
+  spawn.mockClear()
+  const staleSource = { ...reviewSource, current: { receipt: { ...reviewSource.current.receipt,
+    assignment: { ...reviewSource.current.receipt.assignment, fencing_token: 8 },
+  } } }
+  text.mockReturnValueOnce(response(reviewContext)).mockReturnValueOnce(response(staleSource))
+  await expect(review.execute({ action: 'pull_requests' }, run(true))).rejects.toThrow('active delivery assignment')
+  expect(spawn).toHaveBeenCalledTimes(2)
+
   spawn.mockClear()
   await expect(forge.tool.execute({ action: 'workspace' }, run(false))).rejects.toThrow('No Fleet task assignment')
   await expect(forge.tool.execute({ action: 'workspace' }, run(true))).rejects.toThrow('No Forge session')

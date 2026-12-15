@@ -25,6 +25,7 @@ export type ReviewArgs = {
 }
 
 type ForgeCli = (options: string[], input?: string) => Promise<CommandResult>
+type ReadSource = () => Promise<{ binding: Record<string, unknown> } | { failure: CommandResult }>
 type TestingCandidate = { reviewer: Record<string, unknown>; developer: Record<string, unknown>; pulls: readonly unknown[] }
 const patchPageBytes = 24 * 1024
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
@@ -109,7 +110,8 @@ async function patchPage(cli: ForgeCli, options: string[], args: ReviewArgs, off
 }
 
 export async function executeForgeReview(
-  args: ReviewArgs, scope: FleetTaskScope, context: Record<string, unknown>, cli: ForgeCli, redact: (text: string) => string,
+  args: ReviewArgs, scope: FleetTaskScope, context: Record<string, unknown>, readSource: ReadSource,
+  cli: ForgeCli, redact: (text: string) => string,
   candidate?: TestingCandidate,
 ): Promise<CommandResult> {
   const reviewer = context.stage === 'Review'
@@ -121,7 +123,9 @@ export async function executeForgeReview(
     return { exit_code: 0, output: JSON.stringify({ reviewer: candidate.reviewer, developer: candidate.developer }) }
   }
   if (args.action === 'comment' && !reviewer) throw new Error('Only the active Reviewer can post Forge review comments')
-  const found = await readAssignedForgeWorkspace(record(context.source_binding), scope, cli)
+  const source = await readSource()
+  if ('failure' in source) return source.failure
+  const found = await readAssignedForgeWorkspace(source.binding, scope, cli)
   if ('failure' in found) return found.failure
   const listed = await cli(['pr', 'for-task', ...found.trackerArgs])
   if (listed.exit_code !== 0 || args.action === 'pull_requests') return listed
