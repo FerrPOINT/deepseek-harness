@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,9 +8,10 @@ import type { FleetTaskScope } from './task-scope.mjs'
 export type CommandResult = { exit_code: number; output: string }
 type Execute = (argv: string[], env: SubprocessSpawnSpec['env'], input: string | undefined, signal: AbortSignal) =>
 Promise<CommandResult>
-type ForgeAction = 'workspace' | 'profiles' | 'remote_head' | 'push' | 'prepare' | 'check' | 'operation' | 'pull_requests' | 'create_pr'
+type ForgeAction = 'workspace' | 'profiles' | 'remote_head' | 'push' | 'prepare' | 'check' | 'operation' | 'publication'
+  | 'pull_requests' | 'create_pr'
 export const forgeActions: readonly ForgeAction[] = [
-  'workspace', 'profiles', 'remote_head', 'push', 'prepare', 'check', 'operation', 'pull_requests', 'create_pr',
+  'workspace', 'profiles', 'remote_head', 'push', 'prepare', 'check', 'operation', 'publication', 'pull_requests', 'create_pr',
 ]
 export type ForgeArgs = {
   action: ForgeAction
@@ -83,11 +85,90 @@ function checkSession(detail: Record<string, unknown>, scope: FleetTaskScope, wo
     || !forgeSessionMatchesSource(assignment, source)) {
     throw new Error('Forge workspace or session does not match the Developer assignment')
   }
+  return session
 }
 
 function list(value: unknown): Record<string, unknown>[] {
   if (!Array.isArray(value)) throw new Error('Forge returned no prepared source list')
   return value.map(record)
+}
+
+async function readPublication(
+  operationId: string, operation: Record<string, unknown>, card: Record<string, unknown>,
+  session: Record<string, unknown>, cli: (options: string[]) => Promise<CommandResult>, signal: AbortSignal,
+): Promise<CommandResult> {
+  const request = record(operation.request)
+  const commit = string(request.source_commit, sha, 'Forge publication has no source commit')
+  const prepared = list(card.sources).find(source => source.repository_id === card.repository_id)
+  const recipe = list(record(card.profile).checks).find(check => check.key === request.recipe)
+  if (operation.id !== operationId || operation.workspace_id !== card.id || operation.actor_id !== session.actor_id
+    || operation.state !== 'succeeded' || request.action !== 'check'
+    || !(Date.parse(String(operation.created_at)) >= Date.parse(String(session.started_at)))
+    || recipe?.executor !== 'forge-build' || recipe.kind !== 'build' || prepared?.commit !== commit) {
+    throw new Error('Use a successful publication of the prepared commit from the current Developer session')
+  }
+  const pipelineId = string(operation.pipeline_id, uuid, 'Forge publication has no pipeline')
+  const detail = await cli(['pipeline', 'show', '--id', pipelineId])
+  if (detail.exit_code !== 0) return detail
+  const { pipeline, plan, stages } = record(JSON.parse(detail.output))
+  const savedPipeline = record(pipeline)
+  const savedPlan = record(plan)
+  if (savedPipeline.id !== pipelineId || savedPipeline.status !== 'success' || savedPipeline.project_id !== card.project_id
+    || savedPipeline.git_ref !== commit || savedPlan.resolved_commit_sha !== commit) {
+    throw new Error('Forge publication pipeline differs from the checked source')
+  }
+  const publishers = list(record(savedPlan.plan).jobs).filter(job => job.image_publish != null)
+  if (publishers.length !== 1) throw new Error('Forge plan does not contain one image publication job')
+  const publisher = publishers[0]!
+  const image = record(publisher.image_publish)
+  const jobs = list(stages).filter(stage => stage.pipeline_id === pipelineId).flatMap(stage =>
+    list(stage.jobs).filter(job => job.stage_id === stage.id && job.name === publisher.key && job.status === 'success'))
+  if (jobs.length !== 1) throw new Error('Forge pipeline does not contain the successful image publication job')
+  const jobId = string(jobs[0]!.id, uuid, 'Forge publication job has no UUID')
+  const response = await cli(['artifact', 'list', '--job', jobId])
+  if (response.exit_code !== 0) return response
+  const artifacts = list(JSON.parse(response.output)).filter(artifact => artifact.job_id === jobId && artifact.purged_at === null)
+  const artifactName = (path: unknown) =>
+    string(path, /^[^\p{Cc}]+$/u, 'Forge plan has no publication artifact').replaceAll(/[\\/]/g, '__')
+  const publishedName = artifactName(image.published_artifact)
+  const descriptorName = artifactName(image.descriptor_artifact)
+  const matches = artifacts.filter(artifact => artifact.name === publishedName)
+  const descriptors = artifacts.filter(artifact => artifact.name === descriptorName)
+  if (matches.length !== 1 || descriptors.length !== 1) throw new Error('Forge publication and build descriptor artifacts are required')
+  const artifact = matches[0]!
+  const descriptor = descriptors[0]!
+  if (string(artifact.attempt_id, uuid, 'Forge publication artifact has no job attempt') !== descriptor.attempt_id) {
+    throw new Error('Forge publication and build descriptor differ in job attempt')
+  }
+  const artifactId = string(artifact.id, uuid, 'Forge publication artifact has no UUID')
+  const receiptHash = string(artifact.sha256, sha256, 'Forge publication artifact has no checksum')
+  const descriptorHash = string(descriptor.sha256, sha256, 'Forge build descriptor has no checksum')
+  // PublishedImage v1 permits an image reference of at most 1024 bytes.
+  if (!Number.isSafeInteger(artifact.size_bytes) || Number(artifact.size_bytes) < 1 || Number(artifact.size_bytes) > 2048) {
+    throw new Error('Invalid size for a Forge publication artifact')
+  }
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-forge-publication-'))
+  try {
+    const path = join(directory, 'image.json')
+    const downloaded = await cli(['artifact', 'download', '--id', artifactId, '--output', path])
+    if (downloaded.exit_code !== 0) return downloaded
+    const bytes = await readFile(path, { signal })
+    if (bytes.length !== artifact.size_bytes || createHash('sha256').update(bytes).digest('hex') !== receiptHash) {
+      throw new Error('Forge publication artifact checksum differs from its receipt')
+    }
+    const published = record(JSON.parse(bytes.toString('utf8')))
+    const imageRef = string(published.imageRef, /^[^@\s]+@sha256:[a-f0-9]{64}$/, 'Forge publication has no immutable image')
+    if (published.schema !== 'forge/published-image/v1' || published.sourceCommit !== commit
+      || imageRef.split('@')[0] !== image.repository || published.descriptorSha256 !== descriptorHash) {
+      throw new Error('Forge publication artifact differs from the original build and source commit')
+    }
+    return { exit_code: 0, output: JSON.stringify({
+      operation_id: operationId, pipeline_id: pipelineId, job_id: jobId, artifact_id: artifactId,
+      artifact_sha256: receiptHash, source_commit: commit, image_ref: imageRef, descriptor_sha256: descriptorHash,
+    }) }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 }
 
 async function gitEnvironment(token: string, signal: AbortSignal): Promise<NodeJS.ProcessEnv> {
@@ -121,13 +202,16 @@ export async function executeForgeWorkspace(
   const found = await readAssignedForgeWorkspace(taskSource, scope, cli)
   if ('failure' in found) return found.failure
   const { workspace, repository: repositoryId, details, card, response, trackerArgs } = found
-  checkSession(details, scope, workspace, taskSource, context.stage)
+  const session = checkSession(details, scope, workspace, taskSource, context.stage)
   const workspaceCli = (action: string, options: string[] = []) =>
     cli(['dev-workspace', action, '--workspace', workspace, ...options])
   if (args.action === 'workspace') return response
 
-  if (args.action === 'operation') {
-    return workspaceCli('operation', ['--operation-id', string(args.operation_id, uuid, 'Use the original Forge operation UUID')])
+  if (args.action === 'operation' || args.action === 'publication') {
+    const id = string(args.operation_id, uuid, 'Use the original Forge operation UUID')
+    const operation = await workspaceCli('operation', ['--operation-id', id])
+    if (args.action === 'operation' || operation.exit_code !== 0) return operation
+    return readPublication(id, record(JSON.parse(operation.output)), card, session, cli, signal)
   }
   if (args.action === 'pull_requests') return cli(['pr', 'for-task', ...trackerArgs])
   if (args.action === 'create_pr') {
