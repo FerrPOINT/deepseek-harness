@@ -81,78 +81,26 @@ Stdout carries only JSON-RPC frames, so clients can parse every byte; diagnostic
 
 `session/wait` observes an existing SDK-owned session through managed descendant completion and any resulting root turns. It rejects unknown or retired roots, never creates a session, and responds after the root stays idle across the descendant check. Idle children with parked inbox messages remain resident but do not delay this response; later waking input can resume them. Session notifications emitted before completion precede the response on the stdio transport. A live Agent failure remains associated with that exact session until a later committed `turn/end` accounts for the outcome; otherwise the wait rejects, including when the failure preceded the wait request. Errors already represented by a terminal remain in Session events, and later successful activity clears an earlier live failure.
 
+<a id="fleet-run-admission"></a>
 ### Fleet run admission
 
-The managed Fleet transport submits one run with `fleet/run/submit` and
-recovers its receipt with `fleet/run/lookup`. Both methods receive the original
-`{ key, input, sessionId, deploymentId, revision, requestHash }`.
-The transport supplies the Fleet chat session, deployment identity, immutable
-configuration revision, and SHA-256 of the original wire request. The operation
-key and deployment ID select a stable native Session ID. An accepted receipt
-returns the run ID, original message ID, Fleet chat session ID, revision, and
-whether the response reused a durable receipt.
-A repeat with a different request for that key and deployment returns
-`{ kind: "conflict" }`. A lookup without a recorded input returns
-`{ kind: "not-found" }`.
+The managed Fleet transport submits one run with `fleet/run/submit` and recovers its receipt with `fleet/run/lookup`. Both methods receive the original `{ key, input, sessionId, deploymentId, revision, requestHash }`. The transport supplies the Fleet chat session, deployment identity, immutable configuration revision, and SHA-256 of the original wire request. The operation key and deployment ID select a stable native Session ID. An accepted receipt returns the run ID, original message ID, Fleet chat session ID, revision, and whether the response reused a durable receipt. A repeat with a different request for that key and deployment returns `{ kind: "conflict" }`. A lookup without a recorded input returns `{ kind: "not-found" }`.
 
-The server acknowledges acceptance after the Session's native inbox event
-passes the durability checkpoint. Reads observe that event, including after
-the input is claimed or this SDK process restarts. Replays of a stored receipt
-send no new input and do not reopen the Session. Fleet-managed Session IDs use
-the reserved `fleet-run-` prefix.
+The server acknowledges acceptance after the Session's native inbox event passes the durability checkpoint. Reads observe that event, including after the input is claimed or this SDK process restarts. Replays of a stored receipt send no new input and do not reopen the Session. Fleet-managed Session IDs use the reserved `fleet-run-` prefix.
 
-An admitted run's `project_workflow` tool accepts a report object with
-`source`, `result`, and `unresolved` fields. The tool serializes it before
-passing it to the configured Workflow CLI. Omit the report to read the current
-phase. Pass only the original `operation_key` to read that report's receipt.
+An admitted run's `project_workflow` tool accepts a report object with `source`, `result`, and `unresolved` fields. The tool serializes it before passing it to the configured Workflow CLI. Omit the report to read the current phase. Pass only the original `operation_key` to read that report's receipt.
 
-For Forge tools, the Tracker source binding identifies the workspace and
-repository for the current assignment. The Forge workspace supplies the
-Tracker namespace ID used to create or read linked pull requests. Developer
-and DevOps operations verify the active Forge session against the assignment
-and its saved Tracker source.
+For Forge tools, the Tracker source binding identifies the workspace and repository for the current assignment. The Forge workspace supplies the Tracker namespace ID used to create or read linked pull requests. Developer and DevOps operations verify the active Forge session against the assignment and its saved Tracker source.
 
-The managed client reads the exact run with `fleet/run/get { runId, after? }`.
-The response contains the current status, latest assistant text, and public
-events with native Session sequence numbers greater than `after`. Omitting
-`after` reads from the start. The status is one of `queued`, `running`,
-`completed`, `failed`, `cancelled`, or `interrupted`.
+The managed client reads the exact run with `fleet/run/get { runId, after? }`. The response contains the current status, latest assistant text, and public events with native Session sequence numbers greater than `after`. Omitting `after` reads from the start. The status is one of `queued`, `running`, `completed`, `failed`, `cancelled`, or `interrupted`.
 
-`fleet/run/recover { runId }` restores a saved, unfinished run using native
-Session recovery. A persisted input that was still queued can be processed
-once. A turn interrupted after it started is closed as `interrupted` and does
-not invoke the model again. `fleet/run/stop { runId }` cancels that run's live or
-persisted input. A run that already ended retains its recorded status. Unknown
-IDs return `{ kind: "not-found" }`.
+`fleet/run/recover { runId }` restores a saved, unfinished run using native Session recovery. A persisted input that was still queued can be processed once. A turn interrupted after it started is closed as `interrupted` and does not invoke the model again. `fleet/run/stop { runId }` cancels that run's live or persisted input. A run that already ended retains its recorded status. Unknown IDs return `{ kind: "not-found" }`.
 
-The Fleet HTTP transport starts the SDK worker through `dsh --profile sdk`.
-Launch `node packages/sdk/server/src/fleet/serve.mjs /absolute/path/config.json`
-with `dsh` and the released SDK packages available. The JSON configuration
-requires `deploymentId`, `revision` (SHA-256 of the deployment configuration),
-`provider`, `model`, `cwd`, `patches` (array), `port`, and `tokenFile`.
-Working directory, patch files and token file use absolute paths. Each DSH
-deployment needs its own `DSH_HOME` and workspace. Keep the configuration and
-token outside its work directory, and give the service its own private network
-access.
+The Fleet HTTP transport starts the SDK worker through `dsh --profile sdk`. Launch `node packages/sdk/server/src/fleet/serve.mjs /absolute/path/config.json` with `dsh` and the released SDK packages available. The JSON configuration requires `deploymentId`, `revision` (SHA-256 of the deployment configuration), `provider`, `model`, `cwd`, `patches` (array), `port`, and `tokenFile`. Working directory, patch files and token file use absolute paths. Each DSH deployment needs its own `DSH_HOME` and workspace. Keep the configuration and token outside its work directory, and give the service its own private network access.
 
-The authenticated transport serves `GET /health` and `GET /v1/capabilities`
-after the SDK handshake. Submit and look up an exact JSON body containing
-`input` and `session_id` with `Idempotency-Key` and
-`X-DSH-Deployment-Revision`. Optional `model` and `provider` must match the
-deployment. Use the native ID in `GET /v1/runs/{id}`,
-`GET /v1/runs/{id}/events` or `POST /v1/runs/{id}/stop`. Event streams support
-`Last-Event-ID`. A status or event read resumes an unfinished run only when its
-original deployment revision is active.
+The authenticated transport serves `GET /health` and `GET /v1/capabilities` after the SDK handshake. Submit and look up an exact JSON body containing `input` and `session_id` with `Idempotency-Key` and `X-DSH-Deployment-Revision`. Optional `model` and `provider` must match the deployment. Use the native ID in `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` or `POST /v1/runs/{id}/stop`. Event streams support `Last-Event-ID`. A status or event read resumes an unfinished run only when its original deployment revision is active.
 
-Human decisions belong to the exact live run and request ID. `GET /v1/runs/{id}`
-lists pending `approvals` and `questions`. The event stream includes their
-request and close events. Answer at `POST /v1/runs/{id}/approval` with
-`{ request_id, choice, resolve_all: false }`. The choices are `once` and `deny`.
-Answer a question at `POST /v1/runs/{id}/question` with `{ request_id, response }`.
-The response contains `answers` keyed by the question IDs, or `{ cancelled: true }`.
-Stopped or interrupted runs cannot accept late decisions. Use
-`POST /v1/runs/{id}/steer` with `{ input }` to queue guidance inside a running
-turn. Steering does not start a new run.
+Human decisions belong to the exact live run and request ID. `GET /v1/runs/{id}` lists pending `approvals` and `questions`. The event stream includes their request and close events. Answer at `POST /v1/runs/{id}/approval` with `{ request_id, choice, resolve_all: false }`. The choices are `once` and `deny`. Answer a question at `POST /v1/runs/{id}/question` with `{ request_id, response }`. The response contains `answers` keyed by the question IDs, or `{ cancelled: true }`. Stopped or interrupted runs cannot accept late decisions. Use `POST /v1/runs/{id}/steer` with `{ input }` to queue guidance inside a running turn. Steering does not start a new run.
 
 <a id="native-user-questions"></a>
 ### Native user questions

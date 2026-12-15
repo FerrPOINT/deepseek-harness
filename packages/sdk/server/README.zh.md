@@ -81,6 +81,27 @@ Stdout 只承载 JSON-RPC 帧，客户端可以逐字节解析；诊断信息应
 
 `session/wait` 观察已有 SDK 会话，直到受管理后代及其触发的根 Agent 后续轮次完成。它拒绝未知或已释放的根 Agent，不会创建会话，并在后代检查期间根 Agent 持续空闲后响应。收件箱消息处于停放状态的空闲子级继续驻留，但不延迟此响应；后续唤醒输入可使其继续运行。完成前发出的会话通知在 stdio 传输上先于响应到达。Agent 的运行时错误会保留在对应的确切会话中，直到后续提交的 `turn/end` 记录结果；否则等待请求会失败，即使错误发生在等待请求之前。终止事件已经记录的错误仍通过会话事件表达，后续成功的活动会清除较早的运行时错误。
 
+<a id="fleet-run-admission"></a>
+### Fleet 运行接入
+
+托管的 Fleet 传输使用 `fleet/run/submit` 提交一次运行，并通过 `fleet/run/lookup` 找回回执。这两个方法都接收原始的 `{ key, input, sessionId, deploymentId, revision, requestHash }`。传输提供 Fleet 聊天 Session、部署标识、不可变的配置修订以及原始传输请求的 SHA-256。操作键和部署标识共同确定稳定的原生 Session ID。接纳回执包含运行 ID、原始消息 ID、Fleet 聊天 Session ID、修订以及是否复用了持久回执。同一操作键和部署下的不同请求会返回 `{ kind: "conflict" }`。查不到已记录的输入时返回 `{ kind: "not-found" }`。
+
+服务器在 Session 的原生收件箱事件通过持久化检查点后确认接纳。后续读取仍然能看到该事件，包括输入已被领取或 SDK 进程重启后。重放已保存的回执不会发送新的输入，也不会重新打开 Session。Fleet 管理的 Session ID 使用保留前缀 `fleet-run-`。
+
+获准运行的 `project_workflow` 工具接受包含 `source`、`result` 和 `unresolved` 字段的报告对象。该工具在传递给已配置的 Workflow CLI 前对报告进行序列化。省略报告可读取当前阶段，只传入原始 `operation_key` 可读取该报告的回执。
+
+对 Forge 工具，Tracker 源绑定指定当前任务的工作区和仓库。Forge 工作区提供创建或读取关联拉取请求所需的 Tracker 命名空间 ID。开发和运维操作都根据当前任务及已保存的 Tracker 源绑定核验活动的 Forge Session。
+
+托管客户端通过 `fleet/run/get { runId, after? }` 读取指定运行。响应包含当前状态、最新的助手文本，以及原生 Session 序列号大于 `after` 的公开事件。省略 `after` 时从头读取。状态为 `queued`、`running`、`completed`、`failed`、`cancelled` 或 `interrupted`。
+
+`fleet/run/recover { runId }` 使用原生 Session 恢复已保存且未完成的运行。仍在排队的持久化输入可以处理一次。已经开始但中断的轮次以 `interrupted` 结束，不会再次调用模型。`fleet/run/stop { runId }` 取消该运行中尚在执行或已经持久化的输入。已结束的运行保留其记录状态。未知 ID 返回 `{ kind: "not-found" }`。
+
+Fleet HTTP 传输通过 `dsh --profile sdk` 启动 SDK worker。在 `dsh` 和已发布的 SDK 包可用时，运行 `node packages/sdk/server/src/fleet/serve.mjs /absolute/path/config.json`。JSON 配置需要 `deploymentId`、`revision`（部署配置的 SHA-256）、`provider`、`model`、`cwd`、`patches`（数组）、`port` 和 `tokenFile`。工作目录、补丁文件和令牌文件使用绝对路径。每个 DSH 部署使用独立的 `DSH_HOME` 和工作区。将配置和令牌放在工作目录之外，并为服务提供独立的私有网络访问。
+
+经过身份验证的传输在 SDK 握手后提供 `GET /health` 和 `GET /v1/capabilities`。提交及查询时使用包含 `input` 和 `session_id` 的原始 JSON 请求体，并附带 `Idempotency-Key` 与 `X-DSH-Deployment-Revision`。可选的 `model` 和 `provider` 必须与部署一致。在 `GET /v1/runs/{id}`、`GET /v1/runs/{id}/events` 和 `POST /v1/runs/{id}/stop` 中使用原生 ID。事件流支持 `Last-Event-ID`。只有原始部署修订处于活动状态时，读取状态或事件才会恢复未完成的运行。
+
+人工决策绑定到精确的活动运行和请求 ID。`GET /v1/runs/{id}` 列出待处理的 `approvals` 和 `questions`。事件流包括对应的请求及关闭事件。使用 `POST /v1/runs/{id}/approval` 提交 `{ request_id, choice, resolve_all: false }`，其中 `choice` 为 `once` 或 `deny`。使用 `POST /v1/runs/{id}/question` 提交 `{ request_id, response }` 回答问题。响应包含按问题 ID 索引的 `answers`，或 `{ cancelled: true }`。已停止或已中断的运行无法接受迟到的决策。使用 `POST /v1/runs/{id}/steer` 和 `{ input }` 将指导信息排入正在执行的轮次。引导操作不会启动新的运行。
+
 <a id="native-user-questions"></a>
 ### 原生用户问答
 
