@@ -540,7 +540,7 @@ export function apply(ctx: Context) {
         enum: [...reads.keys(), ...writes.keys(), 'confirmation', 'read_completion', 'completion_operation',
           'upload_artifact', 'previous_result', 'read_artifact',
           'read_decomposition', 'save_decomposition', 'decomposition_operation', 'decomposition_revision'] },
-      document: { type: 'string', description: 'JSON CLI request with its operation key. Start uses the current assignment fence. Use complete for PM and propose_result for a technical result.' },
+      document: { type: 'string', description: 'JSON request body as a string. For start use only {"idempotency_key":"<stable key>"}. The tool adds the current assignment fence. Use complete for PM and propose_result for a technical result.' },
       revision: { type: 'integer', description: 'Exact requirements or decomposition revision to read.' },
       operation_key: { type: 'string', description: 'Original key for completion_operation or decomposition_operation.' },
       artifact_reference: { type: 'string', description: 'Tracker attachment reference from the accepted result or the upload receipt.' },

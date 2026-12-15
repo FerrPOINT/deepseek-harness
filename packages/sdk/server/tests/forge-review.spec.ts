@@ -12,17 +12,22 @@ it('keeps review evidence on the linked PR and revision and reads a complete UTF
     task_id: task, project_id: id, tracker_instance_id: id, agent_id: id, assignment_id: id,
     execution_id: id, machine_subject: id, assignment_version: 1,
   } }
-  const context = { stage: 'Review', status: 'InProgress' }
+  const workspace = '55555555-5555-4555-8555-555555555555'
+  const trackerNamespace = '77777777-7777-4777-8777-777777777777'
+  const source = { task_id: task, project_id: id, tracker_instance_id: id, development_workspace_id: workspace, repository_id: repository }
+  const card = { id: workspace, repository_id: repository, tracker_project_id: id, tracker_instance_id: trackerNamespace }
+  const context = { stage: 'Review', status: 'InProgress', source_binding: source }
   const patch = ['a'.repeat(24 * 1024 - 1) + '⇢', 'last line', ''].join('\n')
   const respond = (value: object) => ({ exit_code: 0, output: JSON.stringify(value) })
   const cli = vi.fn(async (options: string[], input?: string) => {
     switch (options[1]) {
+      case 'show': return respond({ workspace: card })
       case 'for-task': return respond({ items: [{ id, repository_id: repository, number: 2, status: 'closed' }] })
       case 'review-context': return respond(review)
       case 'patch':
         await writeFile(options.at(-1)!, patch, 'utf8')
         return respond({ bytes: Buffer.byteLength(patch) })
-      case 'comment': return respond({ id, ...JSON.parse(input!) })
+      case 'comment': return respond({ id, ...JSON.parse(input!) as Record<string, unknown> })
       default: return respond({ ok: true })
     }
   })
@@ -34,12 +39,18 @@ it('keeps review evidence on the linked PR and revision and reads a complete UTF
     .rejects.toThrow('active Reviewer or Tester assignment')
   expect(cli).not.toHaveBeenCalled()
   await expect(run({ action: 'context', ...target, number: 3 })).rejects.toThrow('outside the assigned')
-  expect(cli).toHaveBeenLastCalledWith(['pr', 'for-task', '--tracker-instance-id', id, '--task-id', task])
+  expect(cli).toHaveBeenLastCalledWith(['pr', 'for-task', '--tracker-instance-id', trackerNamespace, '--task-id', task])
+  card.repository_id = id
+  await expect(run({ action: 'pull_requests' })).rejects.toThrow('Forge workspace differs from the accepted Tracker source')
+  card.repository_id = repository
   await expect(run({ action: 'checks', ...target, head_sha: '0'.repeat(40) })).rejects.toThrow('revisions changed')
 
-  const first = JSON.parse((await run({ action: 'patch', ...target })).output)
+  const first = JSON.parse((await run({ action: 'patch', ...target })).output) as { next_offset: number; patch: string }
   expect(first.next_offset).toBe(24 * 1024 - 1)
-  const second = JSON.parse((await run({ action: 'patch', ...target, offset: first.next_offset })).output)
+  const second = JSON.parse((await run({ action: 'patch', ...target, offset: first.next_offset })).output) as {
+    next_offset: number | null
+    patch: string
+  }
   expect(second.next_offset).toBeNull()
   expect(first.patch + second.patch).toBe(patch)
 
@@ -65,6 +76,10 @@ it('gives Tester read-only Forge evidence from the accepted candidate commit and
   const pipeline = '44444444-4444-4444-8444-444444444444'
   const stage = '55555555-5555-4555-8555-555555555555'
   const job = '66666666-6666-4666-8666-666666666666'
+  const workspace = '77777777-7777-4777-8777-777777777777'
+  const trackerNamespace = '88888888-8888-4888-8888-888888888888'
+  const source = { task_id: task, project_id: pr, tracker_instance_id: pr, development_workspace_id: workspace, repository_id: repository }
+  const card = { id: workspace, repository_id: repository, tracker_project_id: pr, tracker_instance_id: trackerNamespace }
   const scope: FleetTaskScope = { workflow: 'SDLC-1', tracker: {
     task_id: task, project_id: pr, tracker_instance_id: pr, agent_id: pr, assignment_id: pr,
     execution_id: pr, machine_subject: pr, assignment_version: 1,
@@ -84,13 +99,14 @@ it('gives Tester read-only Forge evidence from the accepted candidate commit and
       case 'for-task': return response({ items: [{ id: pr, repository_id: repository, number: 2 }] })
       case 'review-context': return response({ pull_request_id: pr, base_sha: base, head_sha: visibleHead })
       case 'checks': return response([{ pipeline_id: pipeline, commit_sha: head, status: 'success' }])
-      case 'show': return response({ ...details, plan: { resolved_commit_sha: pipelineCommit } })
+      case 'show': return options[0] === 'dev-workspace'
+        ? response({ workspace: card }) : response({ ...details, plan: { resolved_commit_sha: pipelineCommit } })
       case 'list': return response([{ job_id: job, sha256: 'd'.repeat(64) }])
       default: throw new Error('Unexpected Forge command')
     }
   })
   const run = (args: Parameters<typeof executeForgeReview>[0]) =>
-    executeForgeReview(args, scope, { stage: 'Testing', status: 'InProgress' }, cli, value => value, candidate)
+    executeForgeReview(args, scope, { stage: 'Testing', status: 'InProgress', source_binding: source }, cli, value => value, candidate)
   await expect(run({ action: 'candidate' })).resolves.toEqual(response({ reviewer: candidate.reviewer, developer: candidate.developer }))
   await expect(run({ action: 'comment', ...target })).rejects.toThrow('Only the active Reviewer')
   expect(cli).not.toHaveBeenCalled()
