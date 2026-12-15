@@ -16,7 +16,7 @@ it('keeps review evidence on the linked PR and revision and reads a complete UTF
   const trackerNamespace = '77777777-7777-4777-8777-777777777777'
   const source = { task_id: task, project_id: id, tracker_instance_id: id, development_workspace_id: workspace, repository_id: repository }
   const card = { id: workspace, repository_id: repository, tracker_project_id: id, tracker_instance_id: trackerNamespace }
-  const context = { stage: 'Review', status: 'InProgress', source_binding: source }
+  const context = { stage: 'Review', status: 'InProgress' }
   const patch = ['a'.repeat(24 * 1024 - 1) + '⇢', 'last line', ''].join('\n')
   const respond = (value: object) => ({ exit_code: 0, output: JSON.stringify(value) })
   const cli = vi.fn(async (options: string[], input?: string) => {
@@ -32,7 +32,7 @@ it('keeps review evidence on the linked PR and revision and reads a complete UTF
     }
   })
   const run = (args: Parameters<typeof executeForgeReview>[0], stage = context) =>
-    executeForgeReview(args, scope, stage, cli, value => value)
+    executeForgeReview(args, scope, stage, async () => ({ binding: source }), cli, value => value)
   const target = { repository_id: repository, number: 2, ...review }
 
   await expect(run({ action: 'pull_requests' }, { ...context, stage: 'Development' }))
@@ -106,7 +106,8 @@ it('gives Tester read-only Forge evidence from the accepted candidate commit and
     }
   })
   const run = (args: Parameters<typeof executeForgeReview>[0]) =>
-    executeForgeReview(args, scope, { stage: 'Testing', status: 'InProgress', source_binding: source }, cli, value => value, candidate)
+    executeForgeReview(args, scope, { stage: 'Testing', status: 'InProgress' },
+      async () => ({ binding: source }), cli, value => value, candidate)
   await expect(run({ action: 'candidate' })).resolves.toEqual(response({ reviewer: candidate.reviewer, developer: candidate.developer }))
   await expect(run({ action: 'comment', ...target })).rejects.toThrow('Only the active Reviewer')
   expect(cli).not.toHaveBeenCalled()

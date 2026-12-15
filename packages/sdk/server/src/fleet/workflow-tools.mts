@@ -171,6 +171,23 @@ export function apply(ctx: Context) {
   const readContext = (scope: FleetTaskScope, signal: AbortSignal) =>
     execute([trackerProgram, 'sdlc', 'context', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
 
+  async function readActiveDeliverySource(scope: FleetTaskScope, context: Record<string, unknown>, signal: AbortSignal) {
+    const response = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
+    if (response.exit_code !== 0) return { failure: response } as const
+    const source = object(response.output)
+    const binding = source.binding
+    const receipt = isObject(source.current) ? source.current.receipt : undefined
+    if (source.state !== 'bound' || !isObject(binding) || binding.task_id !== scope.tracker.task_id
+      || binding.root_task_id !== scope.tracker.task_id || binding.project_id !== scope.tracker.project_id
+      || binding.tracker_instance_id !== scope.tracker.tracker_instance_id || !isObject(receipt)
+      || !matchesAssignment(receipt.assignment, scope, 'fencing_token')
+      || !isObject(receipt.task) || receipt.task.task_id !== scope.tracker.task_id || receipt.task.stage !== context.stage
+      || receipt.task.status !== 'InProgress' || receipt.task.previous_result_id !== context.previous_result_id) {
+      throw new Error('Tracker source differs from the active delivery assignment')
+    }
+    return { binding, task: receipt.task } as const
+  }
+
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
     description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context before requesting tree or blob by its exact commit.',
@@ -323,12 +340,13 @@ export function apply(ctx: Context) {
         const cli = (options: string[], input?: string) => execute(
           ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, input, exec.signal)
         const context = currentContext(current.output, scope)
+        const readSource = () => readActiveDeliverySource(scope, context, exec.signal)
         if (context.stage === 'Testing' && context.status === 'InProgress' && !scope.tracker.forge_session_id) {
           const input = await reviewedCandidate(scope, context.previous_result_id, exec.signal)
           if ('failure' in input) return input.failure
-          return executeForgeReview(args, scope, context, cli, redact, input)
+          return executeForgeReview(args, scope, context, readSource, cli, redact, input)
         }
-        return executeForgeReview(args, scope, context, cli, redact)
+        return executeForgeReview(args, scope, context, readSource, cli, redact)
       },
     }), { when: withoutCheckout })
     if (wikiToken) ctx.tools.register(defineTool({
@@ -361,19 +379,12 @@ export function apply(ctx: Context) {
         const candidate = await reviewedCandidate(scope, tester.previous_result_id, signal)
         if ('failure' in candidate) return candidate.failure
         if (candidate.reviewer.cycle !== tester.cycle) throw new Error('Accepted Tester and Reviewer results differ in cycle')
-        const sourced = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
-        if (sourced.exit_code !== 0) return sourced
-        const source = object(sourced.output)
-        const binding = source.binding
-        const receipt = isObject(source.current) ? source.current.receipt : undefined
-        if (source.state !== 'bound' || !isObject(binding) || binding.task_id !== scope.tracker.task_id
-          || binding.root_task_id !== scope.tracker.task_id || binding.project_id !== scope.tracker.project_id
-          || binding.tracker_instance_id !== scope.tracker.tracker_instance_id || !isObject(receipt)
-          || !matchesAssignment(receipt.assignment, scope, 'fencing_token')
-          || !isObject(receipt.task) || receipt.task.stage !== 'Deployment' || receipt.task.status !== 'InProgress'
-          || receipt.task.cycle !== tester.cycle || receipt.task.previous_result_id !== tester.result_id) {
+        const source = await readActiveDeliverySource(scope, context, signal)
+        if ('failure' in source) return source.failure
+        if (source.task.cycle !== tester.cycle || source.task.previous_result_id !== tester.result_id) {
           throw new Error('Tracker source differs from the active DevOps assignment')
         }
+        const { binding } = source
         const forge = (options: string[]) => execute(
           ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, undefined, signal)
         const readPlan = () => {
