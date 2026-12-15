@@ -51,8 +51,9 @@ async function checkEvidence(
 ): Promise<CommandResult> {
   const checks = await cli(['pr', 'checks', ...pr, '--head-sha', head, ...page])
   if (checks.exit_code !== 0) return checks
-  const items: unknown = JSON.parse(checks.output)
-  if (!Array.isArray(items) || items.some(item => record(item).commit_sha !== head)) {
+  const { items, total } = json(checks)
+  if (!Array.isArray(items) || !Number.isSafeInteger(total) || Number(total) < items.length
+    || items.some(item => record(item).commit_sha !== head)) {
     throw new Error('Forge checks do not match the candidate commit')
   }
   if (args.action === 'checks') return checks
