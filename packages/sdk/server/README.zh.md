@@ -92,6 +92,8 @@ Stdout 只承载 JSON-RPC 帧，客户端可以逐字节解析；诊断信息应
 
 对 Forge 工具，Tracker 源绑定指定当前任务的工作区和仓库。Forge 工作区提供创建或读取关联拉取请求所需的 Tracker 命名空间 ID。开发和运维操作都根据当前任务及已保存的 Tracker 源绑定核验活动的 Forge Session。
 
+开发者的发布检查成功后，调用 `forge_workspace`，将 `action` 设为 `publication`，并传入原始 Forge `operation_id`。该工具读取当前任务中成功检查生成的镜像产物，并返回不可变镜像引用、源提交、产物标识和校验和，供 Workflow 报告使用。
+
 托管客户端通过 `fleet/run/get { runId, after? }` 读取指定运行。响应包含当前状态、最新的助手文本，以及原生 Session 序列号大于 `after` 的公开事件。省略 `after` 时从头读取。状态为 `queued`、`running`、`completed`、`failed`、`cancelled` 或 `interrupted`。
 
 `fleet/run/recover { runId }` 使用原生 Session 恢复已保存且未完成的运行。仍在排队的持久化输入可以处理一次。已经开始但中断的轮次以 `interrupted` 结束，不会再次调用模型。`fleet/run/stop { runId }` 取消该运行中尚在执行或已经持久化的输入。已结束的运行保留其记录状态。未知 ID 返回 `{ kind: "not-found" }`。
