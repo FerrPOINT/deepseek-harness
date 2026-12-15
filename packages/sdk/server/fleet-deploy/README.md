@@ -112,7 +112,7 @@ In the active Tester run, start with `forge_review` and its `candidate` action. 
 
 For Forge reads, both roles use the Tracker source binding for their current assignment. If its assignment or preceding result changes, DSH stops the Forge request.
 
-In the active DevOps run, use `forge_delivery` to read the accepted results, the published Wiki plan, and the assigned Forge workspace. Before submission DSH checks the merged pull requests, original build publication, immutable commit, published delivery recipe, and active DevOps session. Use the original Forge operation UUID to read or reconcile the receipt. Read the target through `environments` and verify the served candidate there before reporting delivery.
+In the active DevOps run, use `forge_delivery` to read the accepted results, the published Wiki plan, and the assigned Forge workspace. Use `merge` to merge the accepted pull requests through Forge and verify that each merged tree matches its tested commit. Use `publication` to read those comparisons and the original build publication. Before submission DSH checks the immutable commit, published delivery recipe, and active DevOps session. Use the original Forge operation UUID to read or reconcile the receipt. Read the target through `environments` and verify the served candidate there before reporting delivery.
 
 The research generation includes Fleet's research policy and its SHA-256
 digest. It advertises background run support after confirming the installed
