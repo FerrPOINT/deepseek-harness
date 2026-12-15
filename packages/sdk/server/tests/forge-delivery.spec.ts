@@ -14,6 +14,8 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   const actor = '99999999-9999-4999-8999-999999999999'
   const trackerNamespace = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
   const head = 'a'.repeat(40)
+  const mergedHead = 'b'.repeat(40)
+  const repoName = 'marketplace/example'
   const scope: FleetTaskScope = { workflow: 'devops', tracker: {
     task_id: task, project_id: project, tracker_instance_id: project, agent_id: actor, assignment_id: actor,
     execution_id: actor, machine_subject: actor, assignment_version: 7,
@@ -39,14 +41,25 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   const respond = (value: object) => ({ exit_code: 0, output: JSON.stringify(value) })
   const plan = vi.fn(async () => respond({ body_markdown: 'Ship the accepted artifact to the demo environment.' }))
   let visibleHead = head
+  let mergeBase = head
+  let prStatus = 'merged'
+  const pull = () => ({ id: pr, repository_id: repository, number: 2, status: prStatus,
+    target_branch: 'main', merge_commit_sha: prStatus === 'merged' ? mergedHead : null })
   const forge = vi.fn(async (options: string[]) => {
     switch (options[1]) {
       case 'show':
         if (options[0] === 'pipeline') return respond({ pipeline: { id: pipeline, project_id: project, git_ref: head, status: 'success' },
           plan: { resolved_commit_sha: head } })
         return respond({ workspace: card, session })
-      case 'for-task': return respond({ items: [{ id: pr, repository_id: repository, number: 2, status: 'merged', merge_commit_sha: 'b'.repeat(40) }] })
+      case 'for-task': return respond({ items: [pull()] })
       case 'review-context': return respond({ pull_request_id: pr, head_sha: visibleHead })
+      case 'get':
+        return options[0] === 'repository' ? respond({ id: repository, public_name: repoName }) : respond(pull())
+      case 'compare':
+        return respond({ head: mergedHead, merge_base: mergeBase, total: 0, patch_truncated: false, patch: '' })
+      case 'merge':
+        prStatus = 'merged'
+        return { exit_code: 1, output: 'The merge response was lost.' }
       case 'operation':
         if (options.at(-1) === publication) return respond({ id: publication, workspace_id: workspace, state: 'succeeded', pipeline_id: pipeline,
           request: { action: 'check', recipe: 'publish', source_commit: head } })
@@ -73,6 +86,25 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   await expect(run({ ...deploy, recipe: 'publish' })).rejects.toThrow('published Forge delivery profile')
   expect(plan).not.toHaveBeenCalled()
   expect(forge.mock.calls.every(([options]) => options[1] !== 'check')).toBe(true)
+
+  mergeBase = 'c'.repeat(40)
+  await expect(run(deploy)).rejects.toThrow('merge content differs')
+  mergeBase = head
+  prStatus = 'open'
+  await expect(run(deploy)).rejects.toThrow('cannot be confirmed')
+  expect(forge.mock.calls.every(([options]) => options[1] !== 'merge')).toBe(true)
+  const merged = await run({ action: 'merge' })
+  expect(JSON.parse(merged.output) as unknown).toEqual(expect.objectContaining({
+    merges: [expect.objectContaining({
+      repository_id: repository, pull_request_id: pr, head_sha: head, merge_commit_sha: mergedHead,
+    })],
+  }))
+  await run({ action: 'merge' })
+  expect(forge.mock.calls.filter(([options]) => options[1] === 'merge')).toEqual([
+    [['pr', 'merge', '--repo', repoName, '--number', '2']],
+  ])
+  expect(forge).toHaveBeenCalledWith(['repository', 'compare', '--repo', repoName, '--from', head, '--to', mergedHead])
+  plan.mockClear()
 
   await expect(run(deploy)).resolves.toEqual(respond(receipt))
   expect(forge).toHaveBeenCalledWith(['pr', 'for-task', '--tracker-instance-id', trackerNamespace, '--task-id', task])

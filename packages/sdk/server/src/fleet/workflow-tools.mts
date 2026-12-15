@@ -351,7 +351,7 @@ export function apply(ctx: Context) {
     }), { when: withoutCheckout })
     if (wikiToken) ctx.tools.register(defineTool({
       name: 'forge_delivery',
-      description: 'Read the accepted candidate, Wiki plan and Forge receipts. Submit or reconcile the published recipe for the active DevOps assignment.',
+      description: 'Read the accepted candidate, Wiki plan and Forge receipts. Merge the accepted PRs and verify their content before submitting or reconciling the published delivery recipe for the active DevOps assignment.',
       parameters: {
         action: { type: 'string', required: true, enum: deliveryActions },
         operation_id: { type: 'string', description: 'Original Forge operation UUID for deploy, operation, or reconcile.' },

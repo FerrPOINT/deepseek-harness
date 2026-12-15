@@ -1,9 +1,9 @@
 import { forgeSessionMatchesSource, readAssignedForgeWorkspace, type CommandResult } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 
-type DeliveryAction = 'candidate' | 'plan' | 'workspace' | 'publication' | 'environments' | 'deploy' | 'operation' | 'reconcile'
+type DeliveryAction = 'candidate' | 'plan' | 'workspace' | 'publication' | 'environments' | 'merge' | 'deploy' | 'operation' | 'reconcile'
 export const deliveryActions: readonly DeliveryAction[] = [
-  'candidate', 'plan', 'workspace', 'publication', 'environments', 'deploy', 'operation', 'reconcile',
+  'candidate', 'plan', 'workspace', 'publication', 'environments', 'merge', 'deploy', 'operation', 'reconcile',
 ]
 export type DeliveryArgs = {
   action: DeliveryAction
@@ -63,8 +63,17 @@ function reply(value: unknown): CommandResult {
   return { exit_code: 0, output: JSON.stringify(value) }
 }
 
+async function requirePlan(readPlan: () => Promise<CommandResult>): Promise<CommandResult> {
+  const plan = await readPlan()
+  if (plan.exit_code === 0) {
+    const body = json(plan).body_markdown
+    if (typeof body !== 'string' || !body.trim()) throw new Error('The published Wiki delivery plan is missing')
+  }
+  return plan
+}
+
 async function sourcePublication(
-  candidate: Candidate, card: Record<string, unknown>, trackerArgs: string[],
+  candidate: Candidate, card: Record<string, unknown>,
   forge: Cli, workspaceCli: (action: string, options?: string[]) => Promise<CommandResult>,
 ) {
   if (record(candidate.reviewer.output).verdict !== 'approved' || record(candidate.tester.output).verdict !== 'passed') {
@@ -74,23 +83,6 @@ async function sourcePublication(
   const published = pulls.filter(pull => pull.repository_id === card.repository_id && pull.publication_operation_id)
   if (published.length !== 1) throw new Error('No unique accepted publication for the assigned Forge workspace')
   const publication = published[0]!
-  const listed = await forge(['pr', 'for-task', ...trackerArgs])
-  if (listed.exit_code !== 0) return { failure: listed } as const
-  const linked = list(json(listed).items)
-  for (const pull of pulls) {
-    const repository = field(pull.repository_id, uuid, 'Accepted PR repository UUID is missing')
-    const item = linked.find(item => item.repository_id === repository && item.id === pull.pull_request_id)
-    if (item?.status !== 'merged' || typeof item.merge_commit_sha !== 'string' || !sha.test(item.merge_commit_sha)
-      || !Number.isSafeInteger(item.number) || Number(item.number) < 1) {
-      throw new Error('An accepted Developer pull request has not been merged')
-    }
-    const reviewed = await forge(['pr', 'review-context', '--repository-id', repository, '--number', String(item.number)])
-    if (reviewed.exit_code !== 0) return { failure: reviewed } as const
-    const observed = json(reviewed)
-    if (observed.pull_request_id !== item.id || observed.head_sha !== pull.head_sha) {
-      throw new Error('Merged pull request differs from the accepted Developer commit')
-    }
-  }
   const commit = field(publication.head_sha, sha, 'Accepted Developer commit is missing')
   const id = field(publication.publication_operation_id, uuid, 'Developer publication operation UUID is missing')
   const found = await workspaceCli('operation', ['--operation-id', id])
@@ -115,6 +107,66 @@ async function sourcePublication(
   return { commit, pipelineId, operation, pipeline: detail } as const
 }
 
+async function confirmedMerges(
+  candidate: Candidate, trackerArgs: string[], forge: Cli, merge: boolean,
+) {
+  const listed = await forge(['pr', 'for-task', ...trackerArgs])
+  if (listed.exit_code !== 0) return { failure: listed } as const
+  const linked = list(json(listed).items)
+  const checked = []
+  for (const pull of candidate.pulls.map(record)) {
+    const repository = field(pull.repository_id, uuid, 'Accepted PR repository UUID is missing')
+    const id = field(pull.pull_request_id, uuid, 'Accepted PR UUID is missing')
+    const head = field(pull.head_sha, sha, 'Accepted PR commit is missing')
+    const item = linked.find(item => item.repository_id === repository && item.id === id)
+    if (!item || (item.status !== 'merged' && !(merge && item.status === 'open'))
+      || !Number.isSafeInteger(item.number) || Number(item.number) < 1) {
+      throw new Error('An accepted Developer pull request cannot be confirmed for delivery')
+    }
+
+    const number = String(item.number)
+    const reviewed = await forge(['pr', 'review-context', '--repository-id', repository, '--number', number])
+    if (reviewed.exit_code !== 0) return { failure: reviewed } as const
+    const observed = json(reviewed)
+    if (observed.pull_request_id !== id || observed.head_sha !== head) {
+      throw new Error('Forge pull request differs from the accepted Developer commit')
+    }
+    const fetched = await forge(['repository', 'get', '--id', repository])
+    if (fetched.exit_code !== 0) return { failure: fetched } as const
+    const metadata = json(fetched)
+    if (metadata.id !== repository) throw new Error('Forge repository differs from the accepted Developer result')
+    const name = field(metadata.public_name, /^[\w.-]+\/[\w.-]+$/, 'Forge returned no qualified repository name')
+    checked.push({ item, id, repository, name, number, head })
+  }
+
+  const merges = []
+  for (const { item, id, repository, name, number, head } of checked) {
+    let merged = item
+    if (item.status === 'open') {
+      // Forge fences the mutation against the currently accepted tested head and DevOps session.
+      const requested = await forge(['pr', 'merge', '--repo', name, '--number', number])
+      const observed = await forge(['pr', 'get', '--repo', name, '--number', number])
+      if (observed.exit_code !== 0) return { failure: observed } as const
+      merged = json(observed)
+      if (merged.status !== 'merged' && requested.exit_code !== 0) return { failure: requested } as const
+    }
+    if (merged.id !== id || merged.repository_id !== repository || merged.status !== 'merged') {
+      throw new Error('Forge did not confirm the accepted pull request merge')
+    }
+    const mergeCommit = field(merged.merge_commit_sha, sha, 'Forge did not return the merge commit')
+    const compared = await forge(['repository', 'compare', '--repo', name, '--from', head, '--to', mergeCommit])
+    if (compared.exit_code !== 0) return { failure: compared } as const
+    const comparison = json(compared)
+    if (comparison.head !== mergeCommit || comparison.merge_base !== head
+      || comparison.total !== 0 || comparison.patch_truncated !== false || comparison.patch !== '') {
+      throw new Error('Forge merge content differs from the accepted Developer commit')
+    }
+    merges.push({ repository_id: repository, pull_request_id: id, number: Number(number),
+      target_branch: merged.target_branch, head_sha: head, merge_commit_sha: mergeCommit, comparison })
+  }
+  return { merges } as const
+}
+
 export async function executeForgeDelivery(
   args: DeliveryArgs, scope: FleetTaskScope, source: Record<string, unknown>, candidate: Candidate,
   forge: Cli, readPlan: () => Promise<CommandResult>,
@@ -134,9 +186,16 @@ export async function executeForgeDelivery(
     const id = field(args.operation_id, uuid, 'Use the original Forge operation UUID')
     return workspaceCli('operation', ['--operation-id', id])
   }
-  const publication = await sourcePublication(candidate, card, trackerArgs, forge, workspaceCli)
+  const publication = await sourcePublication(candidate, card, forge, workspaceCli)
   if ('failure' in publication) return publication.failure
-  if (args.action === 'publication') return reply(publication)
+  if (args.action === 'merge') {
+    currentSession(details, workspace, scope, source)
+    const plan = await requirePlan(readPlan)
+    if (plan.exit_code !== 0) return plan
+  }
+  const confirmed = await confirmedMerges(candidate, trackerArgs, forge, args.action === 'merge')
+  if ('failure' in confirmed) return confirmed.failure
+  if (args.action === 'publication' || args.action === 'merge') return reply({ ...publication, ...confirmed })
   const id = field(args.operation_id, uuid, 'Use the original Forge operation UUID')
   const recipes = list(record(card.profile).checks)
   const session = currentSession(details, workspace, scope, source)
@@ -163,10 +222,8 @@ export async function executeForgeDelivery(
   if (!Number.isSafeInteger(args.expected_version) || Number(args.expected_version) < 1) {
     throw new Error('Use the expected Forge workspace version')
   }
-  const plan = await readPlan()
+  const plan = await requirePlan(readPlan)
   if (plan.exit_code !== 0) return plan
-  const body = json(plan).body_markdown
-  if (typeof body !== 'string' || !body.trim()) throw new Error('The published Wiki delivery plan is missing')
   return workspaceCli('check', ['--operation-id', id, '--expected-version', String(args.expected_version),
     '--recipe', recipe, '--commit', publication.commit, '--source-pipeline', publication.pipelineId])
 }
