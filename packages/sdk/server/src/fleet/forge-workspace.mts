@@ -213,17 +213,57 @@ export async function executeForgeWorkspace(
     if (args.action === 'operation' || operation.exit_code !== 0) return operation
     return readPublication(id, record(JSON.parse(operation.output)), card, session, cli, signal)
   }
-  if (args.action === 'pull_requests') return cli(['pr', 'for-task', ...trackerArgs])
-  if (args.action === 'create_pr') {
+  if (args.action === 'pull_requests' || args.action === 'create_pr') {
+    const sourceBranch = candidate.slice('refs/heads/'.length)
+    const targetBranch = base.slice('refs/heads/'.length)
+    const matchesCandidate = (pull: Record<string, unknown>) =>
+      pull.repository_id === repositoryId && pull.primary_tracker_instance_id === card.tracker_instance_id
+      && pull.primary_task_id === scope.tracker.task_id && pull.source_branch === sourceBranch
+      && pull.target_branch === targetBranch && pull.status === 'open'
+    const readHead = async (pull: Record<string, unknown>): Promise<CommandResult> => {
+      if (!matchesCandidate(pull) || typeof pull.id !== 'string' || !uuid.test(pull.id)
+        || !Number.isSafeInteger(pull.number) || Number(pull.number) < 1) {
+        throw new Error('Forge returned a pull request outside the assigned candidate')
+      }
+      const pinned = await cli(['pr', 'review-context', '--repository-id', repositoryId, '--number', String(pull.number)])
+      if (pinned.exit_code !== 0) return pinned
+      const proof = record(JSON.parse(pinned.output))
+      if (proof.pull_request_id !== pull.id) throw new Error('Forge review context differs from the linked pull request')
+      return { exit_code: 0, output: JSON.stringify({ ...pull,
+        head_sha: string(proof.head_sha, sha, 'Forge returned no exact PR head'),
+        base_sha: string(proof.base_sha, sha, 'Forge returned no exact PR base'),
+      }) }
+    }
+    const listed = await cli(['pr', 'for-task', ...trackerArgs])
+    if (listed.exit_code !== 0) return listed
+    const result = record(JSON.parse(listed.output))
+    const pulls = list(result.items)
+    if (args.action === 'pull_requests') {
+      const items = []
+      for (const pull of pulls) {
+        if (!matchesCandidate(pull)) {
+          items.push(pull)
+          continue
+        }
+        const pinned = await readHead(pull)
+        if (pinned.exit_code !== 0) return pinned
+        items.push(record(JSON.parse(pinned.output)))
+      }
+      return { exit_code: 0, output: JSON.stringify({ ...result, items }) }
+    }
+    // Reconcile an earlier create (including a lost response) before writing another PR.
+    const existing = pulls.filter(matchesCandidate).sort((a, b) => Number(a.number) - Number(b.number))[0]
+    if (existing) return readHead(existing)
     const repository = await cli(['repository', 'get', '--id', repositoryId])
     if (repository.exit_code !== 0) return repository
     const metadata = record(JSON.parse(repository.output))
     if (metadata.id !== repositoryId) throw new Error('Forge returned a different repository')
     const name = string(metadata.public_name, /^[\w.-]+\/[\w.-]+$/, 'Forge returned no qualified repository name')
     const title = string(args.title, /^[^\p{Cc}]{1,250}$/u, 'Use a nonempty pull request title')
-    return cli(['pr', 'create', '--repo', name, ...trackerArgs, '--title', title,
-      `--source-branch=${candidate.slice('refs/heads/'.length)}`, `--target-branch=${base.slice('refs/heads/'.length)}`,
-      '--from-file', '-'], args.description ?? '')
+    const created = await cli(['pr', 'create', '--repo', name, ...trackerArgs, '--title', title,
+      `--source-branch=${sourceBranch}`, `--target-branch=${targetBranch}`, '--from-file', '-'], args.description ?? '')
+    if (created.exit_code !== 0) return created
+    return readHead(record(JSON.parse(created.output)))
   }
 
   if (args.action === 'prepare' || args.action === 'check') {
