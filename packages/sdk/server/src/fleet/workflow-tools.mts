@@ -351,13 +351,13 @@ export function apply(ctx: Context) {
     }), { when: withoutCheckout })
     if (wikiToken) ctx.tools.register(defineTool({
       name: 'forge_delivery',
-      description: 'Read the accepted candidate, published Wiki document (plan returns body_markdown and current_revision), and instructions from the tested repository (source_tree/source_blob). Verify these before merge and delivery; read and reconcile the original Forge receipt.',
+      description: 'Read the accepted candidate, published Wiki document (plan returns body_markdown and current_revision), and instructions from the tested repository (source_tree/source_blob). Verify these before merge and delivery; runtime_get reads an HTTP path on the deployed stand using the original successful Forge operation.',
       parameters: {
         action: { type: 'string', required: true, enum: deliveryActions },
-        operation_id: { type: 'string', description: 'Original Forge operation UUID for deploy, operation, or reconcile.' },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID for deploy, operation, reconcile, or runtime_get.' },
         expected_version: { type: 'integer', description: 'Expected workspace version returned by workspace.' },
         recipe: { type: 'string', description: 'Published Forge delivery recipe from the workspace profile and Wiki plan.' },
-        path: { type: 'string', description: 'Relative accepted repository path for source_tree or source_blob; required for a blob.' },
+        path: { type: 'string', description: 'Relative accepted repository path for source_tree/source_blob; absolute request path for runtime_get.' },
         offset: { type: 'integer', description: 'Zero-based source tree item offset.' },
       },
       output,
@@ -396,7 +396,7 @@ export function apply(ctx: Context) {
           return execute(['/usr/local/bin/wiki', 'doc', 'get', `devops-delivery-${scope.tracker.project_id.replaceAll('-', '')}`],
             { WIKI_TOKEN: wikiToken, WIKI_DELIVERY_TASK: scope.tracker.task_id, WIKI_DELIVERY_NAMESPACE: namespace.namespace_id }, undefined, signal)
         }
-        return executeForgeDelivery(args, scope, binding, { tester, ...candidate }, forge, readPlan)
+        return executeForgeDelivery(args, scope, binding, { tester, ...candidate }, forge, readPlan, signal)
       },
     }), { when: withoutCheckout })
   }
