@@ -275,7 +275,7 @@ export function apply(ctx: Context) {
   if (forgeToken) {
     ctx.tools.register(defineTool({
       name: 'forge_workspace',
-      description: 'Use Forge and authenticated Git for the current Developer assignment. Use the shell to edit and commit local files.',
+      description: 'Use Forge and authenticated Git for the current Developer assignment. pull_requests reads linked PRs and exact candidate head; create_pr reuses an existing open candidate PR or creates one. Use the shell to edit and commit local files.',
       parameters: {
         action: { type: 'string', required: true, enum: forgeActions,
           description: 'After a publish check succeeds, use publication to read the immutable image artifact for the Workflow report.' },

@@ -87,3 +87,70 @@ it('reads the immutable publication only from the active Developer session and c
   await expect(read()).rejects.toThrow('artifact checksum')
   expect(downloaded && existsSync(downloaded)).toBe(false)
 })
+
+
+it('reuses the assigned open PR and returns the verified head from Forge', async () => {
+  const task = '11111111-1111-4111-8111-111111111111'
+  const workspace = '22222222-2222-4222-8222-222222222222'
+  const repository = '33333333-3333-4333-8333-333333333333'
+  const project = '44444444-4444-4444-8444-444444444444'
+  const actor = '55555555-5555-4555-8555-555555555555'
+  const sessionId = '66666666-6666-4666-8666-666666666666'
+  const catalogTracker = '77777777-7777-4777-8777-777777777777'
+  const pullId = '88888888-8888-4888-8888-888888888888'
+  const lifecycleTracker = '99999999-9999-4999-8999-999999999999'
+  const head = 'a'.repeat(40)
+  const base = 'b'.repeat(40)
+  const stage = 'Development'
+  const sourceBranch = `sdlc/${task}`
+  const scope: FleetTaskScope = { workflow: 'developer', tracker: {
+    task_id: task, project_id: project, tracker_instance_id: lifecycleTracker, agent_id: actor, assignment_id: actor,
+    execution_id: actor, machine_subject: actor, assignment_version: 7, forge_session_id: sessionId,
+  } }
+  const source = { task_id: task, root_task_id: task, project_id: project, tracker_instance_id: lifecycleTracker,
+    development_workspace_id: workspace, repository_id: repository, source_hash: '4'.repeat(64),
+    candidate_ref: `refs/heads/${sourceBranch}`, base_ref: 'refs/heads/main' }
+  const context = { stage, status: 'InProgress', root_task_id: task, source_binding: source }
+  const card = { id: workspace, project_id: project, tracker_project_id: project,
+    tracker_instance_id: catalogTracker, repository_id: repository }
+  const session = { id: sessionId, workspace_id: workspace, task_id: task, owner_subject: actor, actor_id: actor,
+    ended_at: null, machine_assignment: { assignment_id: actor, execution_id: actor, agent_id: actor,
+      task_id: task, machine_subject: actor, version: 7, stage, source } }
+  const open = { id: pullId, number: 7, repository_id: repository, primary_tracker_instance_id: catalogTracker,
+    primary_task_id: task, source_branch: sourceBranch, target_branch: 'main', status: 'open' }
+  const closed = { ...open, id: actor, number: 6, status: 'closed' }
+  const items = [closed]
+  const reply = (value: unknown) => ({ exit_code: 0, output: JSON.stringify(value) })
+  let creates = 0
+  let contextId = pullId
+  const execute = vi.fn(async (argv: string[]) => {
+    const [entity, action] = argv.slice(3)
+    if (entity === 'dev-workspace' && action === 'show') return reply({ workspace: card, session })
+    if (entity === 'pr' && action === 'for-task') {
+      expect(argv.slice(5)).toEqual(['--tracker-instance-id', catalogTracker, '--task-id', task])
+      return reply({ items })
+    }
+    if (entity === 'repository' && action === 'get') return reply({ id: repository, public_name: 'space/repo' })
+    if (entity === 'pr' && action === 'create') {
+      creates++
+      items.push(open)
+      return reply(open)
+    }
+    if (entity === 'pr' && action === 'review-context') {
+      expect(argv.slice(5)).toEqual(['--repository-id', repository, '--number', '7'])
+      return reply({ pull_request_id: contextId, head_sha: head, base_sha: base })
+    }
+    throw new Error(`Unexpected Forge arguments ${argv.join(' ')}`)
+  })
+  const signal = new AbortController().signal
+  const create = () => executeForgeWorkspace({ action: 'create_pr', title: 'Update endpoint' }, scope, context, 'key', signal, execute)
+  const verified = { ...open, head_sha: head, base_sha: base }
+  await expect(create()).resolves.toEqual(reply(verified))
+  await expect(create()).resolves.toEqual(reply(verified))
+  expect(creates).toBe(1)
+  await expect(executeForgeWorkspace({ action: 'pull_requests' }, scope, context, 'key', signal, execute))
+    .resolves.toEqual(reply({ items: [closed, verified] }))
+  contextId = actor
+  await expect(create()).rejects.toThrow('review context differs')
+  expect(creates).toBe(1)
+})
