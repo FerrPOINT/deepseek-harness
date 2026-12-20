@@ -351,12 +351,14 @@ export function apply(ctx: Context) {
     }), { when: withoutCheckout })
     if (wikiToken) ctx.tools.register(defineTool({
       name: 'forge_delivery',
-      description: 'Read the accepted candidate, Wiki plan and Forge receipts. Merge the accepted PRs and verify their content before submitting or reconciling the published delivery recipe for the active DevOps assignment.',
+      description: 'Read the accepted candidate, published Wiki document (plan returns body_markdown and current_revision), and instructions from the tested repository (source_tree/source_blob). Verify these before merge and delivery; read and reconcile the original Forge receipt.',
       parameters: {
         action: { type: 'string', required: true, enum: deliveryActions },
         operation_id: { type: 'string', description: 'Original Forge operation UUID for deploy, operation, or reconcile.' },
         expected_version: { type: 'integer', description: 'Expected workspace version returned by workspace.' },
         recipe: { type: 'string', description: 'Published Forge delivery recipe from the workspace profile and Wiki plan.' },
+        path: { type: 'string', description: 'Relative accepted repository path for source_tree or source_blob; required for a blob.' },
+        offset: { type: 'integer', description: 'Zero-based source tree item offset.' },
       },
       output,
       timeoutMs: 120000,

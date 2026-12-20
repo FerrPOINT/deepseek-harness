@@ -1,15 +1,17 @@
 import { forgeSessionMatchesSource, readAssignedForgeWorkspace, type CommandResult } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 
-type DeliveryAction = 'candidate' | 'plan' | 'workspace' | 'publication' | 'environments' | 'merge' | 'deploy' | 'operation' | 'reconcile'
+type DeliveryAction = 'candidate' | 'plan' | 'workspace' | 'publication' | 'environments' | 'merge' | 'deploy' | 'operation' | 'reconcile' | 'source_tree' | 'source_blob'
 export const deliveryActions: readonly DeliveryAction[] = [
-  'candidate', 'plan', 'workspace', 'publication', 'environments', 'merge', 'deploy', 'operation', 'reconcile',
+  'candidate', 'plan', 'workspace', 'publication', 'environments', 'merge', 'deploy', 'operation', 'reconcile', 'source_tree', 'source_blob',
 ]
 export type DeliveryArgs = {
   action: DeliveryAction
   operation_id?: string
   expected_version?: number
   recipe?: string
+  path?: string
+  offset?: number
 }
 
 type Cli = (options: string[]) => Promise<CommandResult>
@@ -173,7 +175,7 @@ export async function executeForgeDelivery(
   forge: Cli, readPlan: () => Promise<CommandResult>,
 ): Promise<CommandResult> {
   if (args.action === 'candidate') return reply({ tester: candidate.tester, reviewer: candidate.reviewer, developer: candidate.developer })
-  if (args.action === 'plan') return readPlan()
+  if (args.action === 'plan') return requirePlan(readPlan)
   const found = await readAssignedForgeWorkspace(source, scope, forge)
   if ('failure' in found) return found.failure
   const { workspace, details, card, response, trackerArgs } = found
@@ -189,6 +191,24 @@ export async function executeForgeDelivery(
   }
   const publication = await sourcePublication(candidate, card, forge, workspaceCli)
   if ('failure' in publication) return publication.failure
+  if (args.action === 'source_tree' || args.action === 'source_blob') {
+    currentSession(details, workspace, scope, source)
+    const repository = field(card.repository_id, uuid, 'Accepted delivery repository UUID is missing')
+    const fetched = await forge(['repository', 'get', '--id', repository])
+    if (fetched.exit_code !== 0) return fetched
+    const metadata = json(fetched)
+    if (metadata.id !== repository) throw new Error('Forge repository differs from the accepted delivery')
+    const name = field(metadata.public_name, /^[\w.-]+\/[\w.-]+$/, 'Forge returned no qualified repository name')
+    const path = args.path ?? ''
+    if ((args.action === 'source_blob' && !path) || (path && path.split('/').some(part => !part || part === '.' || part === '..'))
+      || path.length > 1024 || /[\\\p{Cc}]/u.test(path)) throw new Error('Invalid repository path')
+    const offset = args.offset ?? 0
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Use a nonnegative tree offset')
+    const command = ['repository', args.action === 'source_tree' ? 'tree' : 'blob', '--repo', name, '--git-ref', publication.commit]
+    if (path) command.push('--path', path)
+    if (args.action === 'source_tree') command.push('--limit', '20', '--offset', String(offset))
+    return forge(command)
+  }
   if (args.action === 'merge') {
     currentSession(details, workspace, scope, source)
     const plan = await requirePlan(readPlan)

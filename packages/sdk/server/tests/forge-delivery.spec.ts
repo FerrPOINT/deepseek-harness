@@ -57,6 +57,8 @@ it('submits only the accepted immutable publication for the active DevOps sessio
         return options[0] === 'repository'
           ? respond({ id: repository, public_name: repoName })
           : { exit_code: 5, output: 'The DevOps assignment cannot read a PR through the repository route.' }
+      case 'tree': return respond({ items: [{ path: 'README.md' }] })
+      case 'blob': return respond({ content: 'deployment instructions' })
       case 'compare':
         return respond({ head: mergedHead, merge_base: mergeBase, total: 0, patch_truncated: false, patch: '' })
       case 'merge':
@@ -72,6 +74,15 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   })
   const run = (args: Parameters<typeof executeForgeDelivery>[0]) => executeForgeDelivery(args, scope, source, candidate, forge, plan)
   const deploy = { action: 'deploy', operation_id: operation, expected_version: 3, recipe: 'demo' } as const
+
+  await expect(run({ action: 'source_tree' })).resolves.toEqual(respond({ items: [{ path: 'README.md' }] }))
+  expect(forge).toHaveBeenLastCalledWith(['repository', 'tree', '--repo', repoName, '--git-ref', head,
+    '--limit', '20', '--offset', '0'])
+  await expect(run({ action: 'source_blob', path: 'README.md' })).resolves.toEqual(respond({ content: 'deployment instructions' }))
+  expect(forge).toHaveBeenLastCalledWith(['repository', 'blob', '--repo', repoName, '--git-ref', head, '--path', 'README.md'])
+  await expect(run({ action: 'source_blob', path: '../README.md' })).rejects.toThrow('Invalid repository path')
+  expect(forge.mock.calls.every(([options]) => options[1] !== 'merge' && options[1] !== 'check')).toBe(true)
+  forge.mockClear()
 
   candidate.tester.output.verdict = 'rework'
   await expect(run(deploy)).rejects.toThrow('passing Tester')
