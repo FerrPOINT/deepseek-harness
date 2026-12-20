@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { FleetTaskScope } from './task-scope.mjs'
 
@@ -25,7 +25,6 @@ export type ForgeArgs = {
 
 const forge = '/usr/local/bin/cicd-cli'
 const git = '/usr/bin/git'
-const workspaceRoot = '/workspace'
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const sha = /^[a-f0-9]{40}$/
 const sha256 = /^[a-f0-9]{64}$/
@@ -202,6 +201,7 @@ export async function executeForgeWorkspace(
   const found = await readAssignedForgeWorkspace(taskSource, scope, cli)
   if ('failure' in found) return found.failure
   const { workspace, repository: repositoryId, details, card, response, trackerArgs } = found
+  const workspaceRoot = posix.join('/workspace', workspace)
   const session = checkSession(details, scope, workspace, taskSource, context.stage)
   const workspaceCli = (action: string, options: string[] = []) =>
     cli(['dev-workspace', action, '--workspace', workspace, ...options])
@@ -277,6 +277,7 @@ export async function executeForgeWorkspace(
       const recipe = string(args.recipe, /^[\w.-]{1,128}$/, 'Use a published Forge recipe name')
       return workspaceCli('check', [...options, '--recipe', recipe, '--commit', commit])
     }
+    if (await realpath(workspaceRoot) !== workspaceRoot) throw new Error('Assigned Forge workspace directory has changed')
     const prepared = list(card.sources)
     if (!prepared.some(source => source.repository_id === repositoryId)) {
       throw new Error('Forge workspace has no prepared candidate repository')
@@ -320,7 +321,7 @@ export async function executeForgeWorkspace(
     const commit = string(args.commit, sha, 'Push the exact local candidate commit')
     const relative = string(source.checkout_path, relativeCheckout, 'Forge returned an invalid checkout path')
     if (relative.split('/').some(part => part === '.' || part === '..')) throw new Error('Forge checkout escapes the workspace')
-    const objects = join(workspaceRoot, relative, '.git', 'objects')
+    const objects = posix.join(workspaceRoot, relative, '.git', 'objects')
     if (await realpath(objects) !== objects) throw new Error('Forge checkout object directory has changed')
     const isolated = { ...env, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects }
     return await execute([...command, 'push', remote.href, `${commit}:${candidate}`],

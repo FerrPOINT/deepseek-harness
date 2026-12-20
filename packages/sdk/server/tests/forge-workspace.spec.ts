@@ -4,6 +4,10 @@ import { writeFile } from 'node:fs/promises'
 import { expect, it, vi } from 'vitest'
 import { executeForgeWorkspace } from '../src/fleet/forge-workspace.mjs'
 import type { FleetTaskScope } from '../src/fleet/task-scope.mjs'
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, readFile: vi.fn(fs.readFile), realpath: vi.fn(fs.realpath) }
+})
 
 it('reads the immutable publication only from the active Developer session and checks the downloaded bytes', async () => {
   const task = '11111111-1111-4111-8111-111111111111'
@@ -153,4 +157,75 @@ it('reuses the assigned open PR and returns the verified head from Forge', async
   contextId = actor
   await expect(create()).rejects.toThrow('review context differs')
   expect(creates).toBe(1)
+})
+
+it('prepares and pushes using the assigned workspace UUID with a shared agent volume', async () => {
+  const task = '11111111-1111-4111-8111-111111111111'
+  const repository = '33333333-3333-4333-8333-333333333333'
+  const project = '44444444-4444-4444-8444-444444444444'
+  const actor = '55555555-5555-4555-8555-555555555555'
+  const sessionId = '66666666-6666-4666-8666-666666666666'
+  const operationId = '77777777-7777-4777-8777-777777777777'
+  const commit = '1'.repeat(40)
+  const profileHash = '2'.repeat(64)
+  const descriptor = { workspaceGitEnv: Object.fromEntries([
+    'GIT_CONFIG_COUNT', 'GIT_TERMINAL_PROMPT',
+    ...Array.from({ length: 5 }, (_, i) => [`GIT_CONFIG_KEY_${i}`, `GIT_CONFIG_VALUE_${i}`]).flat(),
+  ].map(key => [key, 'fixture'])) }
+
+  const fs = await import('node:fs/promises')
+  const originalFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  vi.mocked(fs.readFile).mockImplementation((async (path, options) => {
+    if (path === '/etc/dsh/fleet.json') return JSON.stringify(descriptor)
+    return originalFs.readFile(path, options)
+  }) as typeof fs.readFile)
+  vi.mocked(fs.realpath).mockImplementation((async path => String(path)) as typeof fs.realpath)
+  vi.stubEnv('CICD_GIT_ORIGIN', 'https://forge.example')
+  try {
+    for (const workspace of ['22222222-2222-4222-8222-222222222222', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']) {
+      const scope: FleetTaskScope = { workflow: 'developer', tracker: {
+        task_id: task, project_id: project, tracker_instance_id: project, agent_id: actor, assignment_id: actor,
+        execution_id: actor, machine_subject: actor, assignment_version: 7, forge_session_id: sessionId,
+      } }
+      const source = { task_id: task, root_task_id: task, project_id: project, tracker_instance_id: project,
+        development_workspace_id: workspace, repository_id: repository, source_hash: '4'.repeat(64),
+        candidate_ref: `refs/heads/sdlc/${task}`, base_ref: 'refs/heads/main' }
+      const stage = 'Development'
+      const context = { stage, status: 'InProgress', root_task_id: task, source_binding: source }
+      const card = { id: workspace, project_id: project, tracker_project_id: project, tracker_instance_id: project,
+        repository_id: repository, catalog_target_id: project, profile_hash: profileHash,
+        sources: [{ key: 'source', repository_id: repository, commit }] }
+      const session = { id: sessionId, workspace_id: workspace, task_id: task, owner_subject: actor, actor_id: actor,
+        ended_at: null, machine_assignment: { assignment_id: actor, execution_id: actor, agent_id: actor,
+          task_id: task, machine_subject: actor, version: 7, stage, source } }
+      const profile = { id: project, profile_hash: profileHash, repository_id: repository, repositories: [{
+        repository_id: repository, checkout_path: 'source', clone_url: 'https://forge.example/git/project/source.git',
+      }] }
+      const reply = (value: unknown) => ({ exit_code: 0, output: JSON.stringify(value) })
+      const execute = vi.fn(async (argv: string[], env: NodeJS.ProcessEnv | undefined) => {
+        const [, action] = argv.slice(3)
+        if (action === 'show') return reply({ workspace: card, session })
+        if (action === 'profiles') return reply({ items: [profile] })
+        if (action === 'prepare') {
+          expect(argv[argv.indexOf('--root') + 1]).toBe(`/workspace/${workspace}`)
+          return reply({ state: 'succeeded' })
+        }
+        if (argv.includes('init')) return reply({})
+        if (argv.includes('push')) {
+          expect(env?.GIT_ALTERNATE_OBJECT_DIRECTORIES).toBe(`/workspace/${workspace}/source/.git/objects`)
+          return reply({})
+        }
+        throw new Error('Unexpected Forge command')
+      })
+      const signal = new AbortController().signal
+      await expect(executeForgeWorkspace({ action: 'prepare', operation_id: operationId, expected_version: 3, commit },
+        scope, context, 'key', signal, execute)).resolves.toEqual(reply({ state: 'succeeded' }))
+      await expect(executeForgeWorkspace({ action: 'push', commit }, scope, context, 'key', signal, execute)).resolves.toEqual(reply({}))
+      expect(execute).toHaveBeenCalledTimes(6)
+    }
+  } finally {
+    vi.unstubAllEnvs()
+    vi.mocked(fs.readFile).mockImplementation(originalFs.readFile)
+    vi.mocked(fs.realpath).mockImplementation(originalFs.realpath)
+  }
 })
