@@ -1,9 +1,9 @@
 import { forgeSessionMatchesSource, readAssignedForgeWorkspace, type CommandResult } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 
-type DeliveryAction = 'candidate' | 'plan' | 'workspace' | 'publication' | 'environments' | 'merge' | 'deploy' | 'operation' | 'reconcile' | 'source_tree' | 'source_blob'
+type DeliveryAction = 'candidate' | 'plan' | 'workspace' | 'publication' | 'environments' | 'merge' | 'deploy' | 'operation' | 'reconcile' | 'source_tree' | 'source_blob' | 'runtime_get'
 export const deliveryActions: readonly DeliveryAction[] = [
-  'candidate', 'plan', 'workspace', 'publication', 'environments', 'merge', 'deploy', 'operation', 'reconcile', 'source_tree', 'source_blob',
+  'candidate', 'plan', 'workspace', 'publication', 'environments', 'merge', 'deploy', 'operation', 'reconcile', 'source_tree', 'source_blob', 'runtime_get',
 ]
 export type DeliveryArgs = {
   action: DeliveryAction
@@ -172,7 +172,7 @@ async function confirmedMerges(
 
 export async function executeForgeDelivery(
   args: DeliveryArgs, scope: FleetTaskScope, source: Record<string, unknown>, candidate: Candidate,
-  forge: Cli, readPlan: () => Promise<CommandResult>,
+  forge: Cli, readPlan: () => Promise<CommandResult>, signal?: AbortSignal,
 ): Promise<CommandResult> {
   if (args.action === 'candidate') return reply({ tester: candidate.tester, reviewer: candidate.reviewer, developer: candidate.developer })
   if (args.action === 'plan') return requirePlan(readPlan)
@@ -220,7 +220,7 @@ export async function executeForgeDelivery(
   const id = field(args.operation_id, uuid, 'Use the original Forge operation UUID')
   const recipes = list(record(card.profile).checks)
   const session = currentSession(details, workspace, scope, source)
-  if (args.action === 'reconcile') {
+  if (args.action === 'reconcile' || args.action === 'runtime_get') {
     const readback = await workspaceCli('operation', ['--operation-id', id])
     if (readback.exit_code !== 0) return readback
     const operation = json(readback)
@@ -232,6 +232,50 @@ export async function executeForgeDelivery(
       || request.source_commit !== publication.commit || request.source_pipeline_id !== publication.pipelineId
       || !recipes.some(recipe => recipe.key === request.recipe && recipe.executor === 'forge-delivery')) {
       throw new Error('Forge operation does not match the accepted deployment')
+    }
+    if (args.action === 'runtime_get') {
+      if (operation.state !== 'succeeded') throw new Error('Runtime acceptance requires a successful deployment')
+      const observation = record(record(operation.result).deploymentObservation)
+      const receipt = record(observation.receipt)
+      if (observation.phase !== 'deployed' || receipt.sourceCommit !== publication.commit
+        || receipt.sourcePipelineId !== publication.pipelineId) throw new Error('Deployment receipt differs from the accepted candidate')
+      const environments = await forge(['environment', 'list', '--project', field(card.project_id, uuid, 'Forge workspace project UUID is missing')])
+      if (environments.exit_code !== 0) return environments
+      const targets = list(JSON.parse(environments.output)).filter(environment => {
+        if (environment.purpose !== 'stand' || !environment.kubernetes_target) return false
+        const target = record(environment.kubernetes_target)
+        return target.cluster === receipt.cluster && target.namespace === receipt.namespace && target.release === receipt.release
+      })
+      if (targets.length !== 1 || typeof targets[0]!.url !== 'string') throw new Error('Forge has no published request URL for the deployed stand')
+      const origin = new URL(targets[0]!.url as string)
+      const path = args.path ?? ''
+      if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.search || origin.hash
+        || origin.pathname !== '/' || !path.startsWith('/') || path.startsWith('//') || /[\\\p{Cc}]/u.test(path)) {
+        throw new Error('Use an absolute path on the published stand origin')
+      }
+      const url = new URL(path, origin)
+      if (url.origin !== origin.origin || url.hash) throw new Error('Runtime request is outside the deployed stand')
+      const timeout = AbortSignal.timeout(10_000)
+      const response = await fetch(url, { method: 'GET', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+      const reader = response.body?.getReader()
+      const chunks: Uint8Array[] = []
+      let size = 0
+      if (reader) {
+        try {
+          for (;;) {
+            const { value, done } = await reader.read()
+            if (done) break
+            size += value.byteLength
+            if (size > 32 * 1024) throw new Error('Runtime response exceeds the acceptance limit')
+            chunks.push(value)
+          }
+        } finally {
+          await reader.cancel()
+        }
+      }
+      return reply({ operation_id: id, environment_id: targets[0]!.id, source_commit: publication.commit,
+        url: url.toString(), status: response.status, content_type: response.headers.get('content-type'),
+        body: Buffer.concat(chunks).toString('utf8') })
     }
     if (operation.state === 'succeeded') return readback
     return workspaceCli('reconcile', ['--operation-id', id])

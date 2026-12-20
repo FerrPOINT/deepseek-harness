@@ -37,7 +37,9 @@ it('submits only the accepted immutable publication for the active DevOps sessio
     } }
   const receipt = { id: operation, workspace_id: workspace, actor_id: actor, state: 'succeeded',
     created_at: '2026-01-01T10:04:00Z',
-    request: { action: 'check', recipe: 'demo', source_commit: head, source_pipeline_id: pipeline } }
+    request: { action: 'check', recipe: 'demo', source_commit: head, source_pipeline_id: pipeline },
+    result: { deploymentObservation: { phase: 'deployed', receipt: { sourceCommit: head, sourcePipelineId: pipeline,
+      cluster: 'cluster', namespace: 'namespace', release: 'app' } } } }
   const respond = (value: object) => ({ exit_code: 0, output: JSON.stringify(value) })
   const plan = vi.fn(async () => respond({ body_markdown: 'Ship the accepted artifact to the demo environment.' }))
   let visibleHead = head
@@ -57,6 +59,8 @@ it('submits only the accepted immutable publication for the active DevOps sessio
         return options[0] === 'repository'
           ? respond({ id: repository, public_name: repoName })
           : { exit_code: 5, output: 'The DevOps assignment cannot read a PR through the repository route.' }
+      case 'list': return respond([{ id: project, purpose: 'stand', url: 'http://app.namespace.svc.cluster.local:8080',
+        kubernetes_target: { cluster: 'cluster', namespace: 'namespace', release: 'app' } }])
       case 'tree': return respond({ items: [{ path: 'README.md' }] })
       case 'blob': return respond({ content: 'deployment instructions' })
       case 'compare':
@@ -131,6 +135,22 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   expect(plan).toHaveBeenCalledOnce()
   await expect(run({ action: 'reconcile', operation_id: operation })).resolves.toEqual(respond(receipt))
   expect(forge).toHaveBeenLastCalledWith(['dev-workspace', 'operation', '--workspace', workspace, '--operation-id', operation])
+  const fetchStand = vi.fn(async () => new Response('{"error":"not_found"}', { status: 404, headers: { 'content-type': 'application/json' } }))
+  vi.stubGlobal('fetch', fetchStand)
+  try {
+    const request = { action: 'runtime_get', operation_id: operation, path: '/not-found' } as const
+    await expect(run(request)).resolves.toEqual(respond({ operation_id: operation, environment_id: project, source_commit: head,
+      url: 'http://app.namespace.svc.cluster.local:8080/not-found', status: 404, content_type: 'application/json',
+      body: '{"error":"not_found"}' }))
+    expect(fetchStand).toHaveBeenCalledOnce()
+    await expect(run({ ...request, path: '//other.example/' })).rejects.toThrow('published stand origin')
+    expect(fetchStand).toHaveBeenCalledOnce()
+    receipt.result.deploymentObservation.receipt.sourceCommit = 'e'.repeat(40)
+    await expect(run(request)).rejects.toThrow('receipt differs')
+    expect(fetchStand).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+  }
   receipt.actor_id = project
   await expect(run({ action: 'reconcile', operation_id: operation })).rejects.toThrow('accepted deployment')
 })
