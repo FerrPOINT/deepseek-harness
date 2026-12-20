@@ -202,7 +202,7 @@ it('prepares and pushes using the assigned workspace UUID with a shared agent vo
         repository_id: repository, checkout_path: 'source', clone_url: 'https://forge.example/git/project/source.git',
       }] }
       const reply = (value: unknown) => ({ exit_code: 0, output: JSON.stringify(value) })
-      const execute = vi.fn(async (argv: string[], env: Record<string, string | undefined>) => {
+      const execute = vi.fn(async (argv: string[], env: NodeJS.ProcessEnv | undefined) => {
         const [, action] = argv.slice(3)
         if (action === 'show') return reply({ workspace: card, session })
         if (action === 'profiles') return reply({ items: [profile] })
@@ -212,7 +212,7 @@ it('prepares and pushes using the assigned workspace UUID with a shared agent vo
         }
         if (argv.includes('init')) return reply({})
         if (argv.includes('push')) {
-          expect(env.GIT_ALTERNATE_OBJECT_DIRECTORIES).toBe(`/workspace/${workspace}/source/.git/objects`)
+          expect(env?.GIT_ALTERNATE_OBJECT_DIRECTORIES).toBe(`/workspace/${workspace}/source/.git/objects`)
           return reply({})
         }
         throw new Error('Unexpected Forge command')
