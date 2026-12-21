@@ -293,6 +293,20 @@ export async function executeForgeDelivery(
   }
   const plan = await requirePlan(readPlan)
   if (plan.exit_code !== 0) return plan
+  // The latest delivery for this recipe is authoritative across attempts.
+  // A new assignment or caller-generated UUID must not repeat a confirmed rollout.
+  const history = await workspaceCli('operations')
+  if (history.exit_code !== 0) return history
+  const latest = list(JSON.parse(history.output)).filter(operation =>
+    operation.workspace_id === workspace && record(operation.request).action === 'check'
+    && record(operation.request).recipe === recipe)
+    .sort((left, right) => Date.parse(String(right.created_at)) - Date.parse(String(left.created_at)))[0]
+  if (latest && latest.actor_id === session.actor_id && record(latest.request).source_commit === publication.commit
+    && record(latest.request).source_pipeline_id === publication.pipelineId
+    && (latest.state === 'succeeded' || latest.state === 'running' || latest.state === 'pending')) {
+    const original = field(latest.id, uuid, 'Original delivery operation UUID is missing')
+    return workspaceCli('operation', ['--operation-id', original])
+  }
   return workspaceCli('check', ['--operation-id', id, '--expected-version', String(args.expected_version),
     '--recipe', recipe, '--commit', publication.commit, '--source-pipeline', publication.pipelineId])
 }

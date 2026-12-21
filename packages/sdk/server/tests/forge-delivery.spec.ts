@@ -46,6 +46,7 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   let visibleHead = head
   let mergeBase = head
   let prStatus = 'merged'
+  let operations: object[] = []
   const pull = () => ({ id: pr, repository_id: repository, number: 2, status: prStatus,
     target_branch: 'main', merge_commit_sha: prStatus === 'merged' ? mergedHead : null })
   const forge = vi.fn(async (options: string[]) => {
@@ -69,6 +70,7 @@ it('submits only the accepted immutable publication for the active DevOps sessio
       case 'merge':
         prStatus = 'merged'
         return { exit_code: 1, output: 'The merge response was lost.' }
+      case 'operations': return respond(operations)
       case 'operation':
         if (options.at(-1) === publication) return respond({ id: publication, workspace_id: workspace, state: 'succeeded', pipeline_id: pipeline,
           request: { action: 'check', recipe: 'publish', source_commit: head } })
@@ -134,6 +136,16 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   expect(forge).toHaveBeenLastCalledWith(['dev-workspace', 'check', '--workspace', workspace, '--operation-id', operation,
     '--expected-version', '3', '--recipe', 'demo', '--commit', head, '--source-pipeline', pipeline])
   expect(plan).toHaveBeenCalledOnce()
+  operations = [receipt]
+  forge.mockClear()
+  await expect(run({ ...deploy, operation_id: project, expected_version: 4 })).resolves.toEqual(respond(receipt))
+  expect(forge).toHaveBeenLastCalledWith(['dev-workspace', 'operation', '--workspace', workspace, '--operation-id', operation])
+  expect(forge.mock.calls.every(([options]) => options[1] !== 'check')).toBe(true)
+  operations = [receipt, { ...receipt, id: project, created_at: '2026-01-01T10:05:00Z',
+    request: { ...receipt.request, source_pipeline_id: project } }]
+  forge.mockClear()
+  await run({ ...deploy, operation_id: project, expected_version: 5 })
+  expect(forge.mock.calls.some(([options]) => options[1] === 'check')).toBe(true)
   await expect(run({ action: 'reconcile', operation_id: operation })).resolves.toEqual(respond(receipt))
   expect(forge).toHaveBeenLastCalledWith(['dev-workspace', 'operation', '--workspace', workspace, '--operation-id', operation])
   const fetchStand = vi.fn(async () => new Response('{"error":"not_found"}', { status: 404, headers: { 'content-type': 'application/json' } }))

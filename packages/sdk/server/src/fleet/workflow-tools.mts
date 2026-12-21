@@ -351,7 +351,7 @@ export function apply(ctx: Context) {
     }), { when: withoutCheckout })
     if (wikiToken) ctx.tools.register(defineTool({
       name: 'forge_delivery',
-      description: 'Read the accepted candidate, published Wiki document (plan returns body_markdown and current_revision), and instructions from the tested repository (source_tree/source_blob). Verify these before merge and delivery; runtime_get reads an HTTP path on the deployed stand using the original successful Forge operation. It returns HTTP status, complete body byte count and SHA-256, and an explicitly marked body preview. Reuse the successful deployment of this accepted publication when resuming acceptance.',
+      description: 'Read the accepted candidate, published Wiki document (plan returns body_markdown and current_revision), and instructions from the tested repository (source_tree/source_blob). Verify these before merge and delivery; runtime_get reads an HTTP path on the deployed stand using the original successful Forge operation. It returns HTTP status, complete body byte count and SHA-256, and an explicitly marked body preview. Deploy returns the original operation when the accepted publication is already running or deployed; always use the operation UUID returned by Forge.',
       parameters: {
         action: { type: 'string', required: true, enum: deliveryActions },
         operation_id: { type: 'string', description: 'Original Forge operation UUID for deploy, operation, reconcile, or runtime_get.' },
