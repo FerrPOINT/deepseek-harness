@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { executeForgeDelivery } from '../src/fleet/forge-delivery.mjs'
 import type { FleetTaskScope } from '../src/fleet/task-scope.mjs'
@@ -141,13 +142,26 @@ it('submits only the accepted immutable publication for the active DevOps sessio
     const request = { action: 'runtime_get', operation_id: operation, path: '/not-found' } as const
     await expect(run(request)).resolves.toEqual(respond({ operation_id: operation, environment_id: project, source_commit: head,
       url: 'http://app.namespace.svc.cluster.local:8080/not-found', status: 404, content_type: 'application/json',
-      body: '{"error":"not_found"}' }))
+      body_bytes: 21, body_sha256: createHash('sha256').update('{"error":"not_found"}').digest('hex'),
+      body_truncated: false, body: '{"error":"not_found"}' }))
     expect(fetchStand).toHaveBeenCalledOnce()
     await expect(run({ ...request, path: '//other.example/' })).rejects.toThrow('published stand origin')
     expect(fetchStand).toHaveBeenCalledOnce()
     receipt.result.deploymentObservation.receipt.sourceCommit = 'e'.repeat(40)
     await expect(run(request)).rejects.toThrow('receipt differs')
     expect(fetchStand).toHaveBeenCalledOnce()
+    receipt.result.deploymentObservation.receipt.sourceCommit = head
+    const asset = 'x'.repeat(80_000)
+    fetchStand.mockResolvedValueOnce(new Response(asset, { status: 200, headers: { 'content-type': 'text/javascript' } }))
+    // A resumed assignment can verify the exact successful publication without a new rollout.
+    session.started_at = '2026-01-01T11:00:00Z'
+    const observed = JSON.parse((await run({ ...request, path: '/assets/index.js' })).output)
+    expect(observed).toMatchObject({ status: 200, body: asset.slice(0, 32 * 1024), body_bytes: asset.length,
+      body_truncated: true, body_sha256: createHash('sha256').update(asset).digest('hex') })
+    await expect(run({ action: 'reconcile', operation_id: operation })).rejects.toThrow('accepted deployment')
+    receipt.actor_id = project
+    await expect(run(request)).rejects.toThrow('accepted deployment')
+    expect(fetchStand).toHaveBeenCalledTimes(2)
   } finally {
     vi.unstubAllGlobals()
   }
