@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { forgeSessionMatchesSource, readAssignedForgeWorkspace, type CommandResult } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 
@@ -228,7 +229,7 @@ export async function executeForgeDelivery(
     const created = Date.parse(String(operation.created_at))
     const started = Date.parse(String(session.started_at))
     if (operation.id !== id || operation.workspace_id !== workspace || operation.actor_id !== session.actor_id
-      || !(created >= started) || request.action !== 'check'
+      || (args.action === 'reconcile' && !(created >= started)) || request.action !== 'check'
       || request.source_commit !== publication.commit || request.source_pipeline_id !== publication.pipelineId
       || !recipes.some(recipe => recipe.key === request.recipe && recipe.executor === 'forge-delivery')) {
       throw new Error('Forge operation does not match the accepted deployment')
@@ -259,15 +260,17 @@ export async function executeForgeDelivery(
       const response = await fetch(url, { method: 'GET', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
       const reader = response.body?.getReader()
       const chunks: Uint8Array[] = []
+      const digest = createHash('sha256')
+      const previewLimit = 32 * 1024
       let size = 0
       if (reader) {
         try {
           for (;;) {
             const { value, done } = await reader.read()
             if (done) break
+            digest.update(value)
+            if (size < previewLimit) chunks.push(value.subarray(0, previewLimit - size))
             size += value.byteLength
-            if (size > 32 * 1024) throw new Error('Runtime response exceeds the acceptance limit')
-            chunks.push(value)
           }
         } finally {
           await reader.cancel()
@@ -275,6 +278,7 @@ export async function executeForgeDelivery(
       }
       return reply({ operation_id: id, environment_id: targets[0]!.id, source_commit: publication.commit,
         url: url.toString(), status: response.status, content_type: response.headers.get('content-type'),
+        body_bytes: size, body_sha256: digest.digest('hex'), body_truncated: size > previewLimit,
         body: Buffer.concat(chunks).toString('utf8') })
     }
     if (operation.state === 'succeeded') return readback
