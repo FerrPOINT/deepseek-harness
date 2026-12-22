@@ -1,10 +1,10 @@
 /** Settings section for selecting and maintaining saved DSH instances. */
-import { useState } from 'react'
-import type { FormEvent } from 'react'
+import { useCallback, useState } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
 import {
   Button, IconEditOutlineRegular, IconPlusOutlineRegular, IconTrashOutlineRegular, Input, Modal, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { createInstanceRegistryStore } from './instance-registry-store.ts'
 import type { DshInstance, InstanceInputError } from './instance-registry.ts'
 import { parseInstanceInput } from './instance-registry.ts'
@@ -61,13 +61,24 @@ export function InstanceSettingsSection({ useStore, actions, writeInstances, ope
   const [deletingUrl, setDeletingUrl] = useState<string | null>(null)
   const currentUrl = window.location.origin
 
-  const openForm = (instance?: DshInstance): void => {
+  const closeForm = useCallback((): void => { setFormOpen(false); setFormError(null) }, [])
+  const changeName = useCallback((event: ChangeEvent<HTMLInputElement>): void => {
+    setName(event.currentTarget.value)
+    setFormError(null)
+  }, [])
+  const changeUrl = useCallback((event: ChangeEvent<HTMLInputElement>): void => {
+    setUrl(event.currentTarget.value)
+    setFormError(null)
+  }, [])
+
+  const openForm = useCallback((instance?: DshInstance): void => {
     setEditingUrl(instance?.url ?? null)
     setName(instance?.name ?? '')
     setUrl(instance?.url ?? '')
     setFormError(null)
     setFormOpen(true)
-  }
+  }, [])
+  const addInstance = useCallback((): void => { openForm() }, [openForm])
 
   const selectInstance = (instanceUrl: string): void => {
     if (instanceUrl === currentUrl) return
@@ -148,7 +159,7 @@ export function InstanceSettingsSection({ useStore, actions, writeInstances, ope
           <h1 className={css.title}>{t('instance.manage.title')}</h1>
           <p className={css.description}>{t('instance.manage.description')}</p>
         </div>
-        <Button variant="primary" onClick={() => { openForm() }}>
+        <Button variant="primary" onClick={addInstance}>
           <IconPlusOutlineRegular size={14} />{t('instance.add')}
         </Button>
       </header>
@@ -207,14 +218,14 @@ export function InstanceSettingsSection({ useStore, actions, writeInstances, ope
 
       <Modal
         open={formOpen}
-        onClose={() => { setFormOpen(false); setFormError(null) }}
+        onClose={closeForm}
         title={editingUrl === null ? t('instance.add.title') : t('instance.edit.title')}
         description={t('instance.dialog.description')}
         closeLabel={t('instance.cancel')}
         {...(css.dialog === undefined ? {} : { className: css.dialog })}
         footer={(
           <>
-            <Button variant="outline" onClick={() => { setFormOpen(false); setFormError(null) }}>{t('instance.cancel')}</Button>
+            <Button variant="outline" onClick={closeForm}>{t('instance.cancel')}</Button>
             <Button variant="primary" type="submit" form="instance-settings-form">
               {editingUrl === null ? t('instance.add.submit') : t('instance.save')}
             </Button>
@@ -229,7 +240,7 @@ export function InstanceSettingsSection({ useStore, actions, writeInstances, ope
               value={name}
               maxLength={49}
               autoComplete="off"
-              onChange={(event) => { setName(event.currentTarget.value); setFormError(null) }}
+              onChange={changeName}
             />
           </label>
           <label className={css.field} htmlFor="instance-settings-url">
@@ -242,7 +253,7 @@ export function InstanceSettingsSection({ useStore, actions, writeInstances, ope
               autoComplete="off"
               disabled={editingUrl === currentUrl}
               data-modal-autofocus
-              onChange={(event) => { setUrl(event.currentTarget.value); setFormError(null) }}
+              onChange={changeUrl}
             />
           </label>
           {formError !== null && <p className={css.error} role="alert">{t(formError)}</p>}

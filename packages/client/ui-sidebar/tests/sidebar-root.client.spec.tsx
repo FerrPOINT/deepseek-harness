@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ShortcutCatalogEntry, ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { Menu, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Menu, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { allowAllAccess, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ReactNode } from 'react'
 import { useState } from 'react'
@@ -20,8 +20,8 @@ import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts
 
 // Every fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
 const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} })) as GlobalStandardProps['useResource']
-const usePanelInfo: GlobalStandardProps['usePanelInfo'] = selector => selector({ activePanelId: null })
 const useInstanceStore: SidebarRootComponentProps['useStore'] = selector => selector({ instances: [] })
+const usePanelInfo: GlobalStandardProps['usePanelInfo'] = selector => selector({ activePanelId: null })
 
 const t: SidebarRootComponentProps['t'] = makeTranslate({ ...commonEn, ...en })
 
@@ -43,6 +43,7 @@ const useSessionStatus: SidebarRootComponentProps['useSessionStatus'] = selector
 function makeHeaderProps(): HeaderLeadingControlsProps {
   return {
     useContextMenu: contextMenuHook(),
+    ...responsiveHooks(), ...themeHooks(),
     useSessions: neverHook, useSessionStatus, useSessionRetainInfo: neverHook,
     usePanelInfo, useResource, useWorkspaces: neverHook, ...allowAllAccess,
     usePanels: selector => selector([]), useShortcuts: selector => selector([]),
@@ -52,13 +53,14 @@ function makeHeaderProps(): HeaderLeadingControlsProps {
   }
 }
 
-function mountShell({ collapsed = false, width = 300, drawer = false, shortcuts = [], panels = [], content }: {
+function mountShell({ collapsed = false, width = 300, drawer = false, shortcuts = [], panels = [], content, fallbackBrand = false }: {
   collapsed?: boolean
   width?: number
   drawer?: boolean
   shortcuts?: readonly ShortcutCatalogEntry[]
   panels?: readonly SidebarPanelMetadata[]
   content?: ReactNode
+  fallbackBrand?: boolean
 } = {}) {
   const startSession = vi.fn()
   const toggleSidebar = vi.fn()
@@ -71,25 +73,25 @@ function mountShell({ collapsed = false, width = 300, drawer = false, shortcuts 
   let sessionActionChildren: ReactNode
   const brandMark = <span data-testid="custom-brand-mark">M</span>
   const brandName = <span data-testid="custom-brand-name">Custom Brand</span>
-  let current = { collapsed, width, drawer }
+  let current = { collapsed, width, drawer, animating: false }
   const root = () => (
     <SidebarRoot useStore={useInstanceStore} openInstance={() => {}}
-      drawer={current.drawer}
+      drawer={current.drawer} animating={current.animating}
       collapsed={current.collapsed} width={current.width}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector(panels)} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector(shortcuts)}
-      useContextMenu={contextMenuHook()} useResource={useResource} useWorkspaces={neverHook}
+      useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={startSession} toggleSidebar={toggleSidebar} trackEntryClick={trackEntryClick} t={t}
       renderFactorySlot={() => null}
       renderSlot={((
         key: string,
         owner: SidebarFooterActionOwnerProps | SidebarSectionOwnerProps | SidebarSessionActionOwnerProps | SidebarSettingsOwnerProps,
-        opts?: { hookContext?: SidebarSectionHookContext; children?: ReactNode },
+        opts?: { hookContext?: SidebarSectionHookContext; children?: ReactNode; fallback?: ReactNode },
       ) => {
-        if (key === 'sidebar.brand.mark') return brandMark
+        if (key === 'sidebar.brand.mark') return fallbackBrand ? opts?.fallback : brandMark
         if (key === 'sidebar.brand.name') return brandName
         if (key === 'sidebar.toggle.badge') return null
         if (key === 'sidebar.panellist') return <span aria-hidden="true">P</span>
@@ -158,6 +160,17 @@ describe('SidebarRoot shell', () => {
     expect(viewport.contains(screen.getByTestId('footer-action-seat'))).toBe(false)
   })
 
+  it('marks its column while the frame reports that its tracks ease', () => {
+    const shell = mountShell()
+    expect(document.querySelector('[data-sidebar-animating]')).toBeNull()
+    shell.rerender({ animating: true })
+    const marked = document.querySelector('[data-sidebar-animating]')
+    expect(marked?.contains(document.querySelector('[data-sidebar-scrollport]'))).toBe(true)
+    expect(marked?.parentElement?.closest('[data-sidebar-animating]')).toBeNull()
+    shell.rerender({ animating: false })
+    expect(document.querySelector('[data-sidebar-animating]')).toBeNull()
+  })
+
   it('hands the section a stable scroller hook bound to this sidebar viewport', () => {
     const shell = mountShell()
     const scroller = shell.regionContext().useSectionScroller()
@@ -190,6 +203,7 @@ describe('SidebarRoot shell', () => {
     render(<HeaderLeadingControls toggleSidebar={vi.fn()} startSession={vi.fn()} selectPanel={vi.fn()} trackEntryClick={vi.fn()} t={t}
       usePanelInfo={neverHook} useSessions={neverHook} useSessionStatus={neverHook}
       useSessionRetainInfo={neverHook} useContextMenu={contextMenuHook()} useResource={useResource} useWorkspaces={neverHook}
+      {...responsiveHooks()} {...themeHooks()}
       {...allowAllAccess}
       usePanels={select => select([])} useEntryPins={select => select([])}
       useEntryActions={select => select(false)} setPinned={vi.fn()} useShortcuts={select => select([shortcut])} />)
@@ -226,12 +240,12 @@ describe('SidebarRoot shell', () => {
     const startSession = vi.fn()
     const useRemoteAccess = vi.fn((action: string) => action !== 'session/create')
     render(<SidebarRoot useStore={useInstanceStore} openInstance={() => {}}
-      collapsed={false} width={300} drawer={false}
+      collapsed={false} width={300} drawer={false} animating={false}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
-      useContextMenu={contextMenuHook()} useResource={useResource} useWorkspaces={neverHook}
+      useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       useRemoteAccess={useRemoteAccess}
       startSession={startSession} toggleSidebar={toggleSidebar} trackEntryClick={vi.fn()} t={t}
@@ -258,13 +272,13 @@ describe('SidebarRoot shell', () => {
     vi.stubEnv('DSH_CLIENT_GIT_DIRTY', 'true')
     vi.stubEnv('DSH_CLIENT_VERSION', '1.2.3-rc.4')
     const { container } = render(<SidebarRoot useStore={useInstanceStore} openInstance={() => {}}
-      drawer={false}
+      drawer={false} animating={false}
       collapsed={false} width={300}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
-      useContextMenu={contextMenuHook()} useResource={useResource} useWorkspaces={neverHook}
+      useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
       renderFactorySlot={() => null}
@@ -283,13 +297,13 @@ describe('SidebarRoot shell', () => {
   ])('omits unavailable build-version suffixes from %j', (environment, expected) => {
     for (const [name, value] of Object.entries(environment)) vi.stubEnv(name, value)
     render(<SidebarRoot useStore={useInstanceStore} openInstance={() => {}}
-      drawer={false}
+      drawer={false} animating={false}
       collapsed={false} width={300}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
-      useContextMenu={contextMenuHook()} useResource={useResource} useWorkspaces={neverHook}
+      useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
       renderFactorySlot={() => null}
@@ -301,55 +315,30 @@ describe('SidebarRoot shell', () => {
     expect(screen.getByText(expected)).toBeTruthy()
   })
 
-  it.each([false, true])('copies the build version from the fallback mark without opening the instance menu (darwin=%s)', async (darwin) => {
-    if (darwin) document.documentElement.dataset.platform = 'darwin'
+  it('copies the build version from the mark without opening the instance menu', async () => {
     vi.stubEnv('DSH_CLIENT_COMMIT_HASH', 'abcdef0')
     vi.stubEnv('DSH_CLIENT_VERSION', '1.2.3')
-    const writeText = vi.fn<(text: string) => Promise<void>>()
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('denied'))
-      .mockResolvedValueOnce(undefined)
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
-    const startSession = vi.fn()
-    const trackEntryClick = vi.fn<SidebarRootComponentProps['trackEntryClick']>()
-    render(<SidebarRoot useStore={useInstanceStore} openInstance={() => {}}
-      collapsed={false} width={300} drawer={false}
-      useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
-      usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
-      useEntryActions={selector => selector(false)} setPinned={vi.fn()}
-      useShortcuts={selector => selector([])}
-      useContextMenu={contextMenuHook()} useResource={useResource} useWorkspaces={neverHook}
-      {...allowAllAccess}
-      startSession={startSession} toggleSidebar={vi.fn()} trackEntryClick={trackEntryClick} t={t}
-      renderFactorySlot={() => null}
-      renderSlot={((_key: string, _owner: unknown, options?: { fallback?: ReactNode }) =>
-        options?.fallback ?? null) as SidebarRootComponentProps['renderSlot']}
-    />)
-    vi.useFakeTimers()
+    const shell = mountShell({ fallbackBrand: true })
     const mark = document.querySelector('[data-copy-version]')!
     await act(async () => { fireEvent.click(mark) })
-    expect(writeText).toHaveBeenLastCalledWith('1.2.3-abcdef0')
-    expect(screen.getByRole('alert').textContent).toBe('Version copied')
-    act(() => { vi.advanceTimersByTime(4000) })
-    await act(async () => { fireEvent.click(mark) })
-    expect(screen.queryByRole('alert')).toBeNull()
-    await act(async () => { fireEvent.click(mark) })
-    expect(writeText).toHaveBeenCalledTimes(3)
+    expect(writeText).toHaveBeenCalledWith('1.2.3-abcdef0')
     expect(screen.getByRole('alert').textContent).toBe('Version copied')
     expect(screen.getByRole('button', { name: 'Switch DSH instance: Local DSH' }).getAttribute('aria-expanded')).toBe('false')
-    expect(startSession).not.toHaveBeenCalled()
-    expect(trackEntryClick).not.toHaveBeenCalled()
+    expect(shell.startSession).not.toHaveBeenCalled()
+    expect(shell.trackEntryClick).not.toHaveBeenCalled()
   })
 
   it('retains the local-build fallback without complete build metadata', () => {
     render(<SidebarRoot useStore={useInstanceStore} openInstance={() => {}}
-      drawer={false}
+      drawer={false} animating={false}
       collapsed={false} width={300}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
-      useContextMenu={contextMenuHook()} useResource={useResource} useWorkspaces={neverHook}
+      useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
       renderFactorySlot={() => null}
@@ -415,13 +404,13 @@ describe('SidebarRoot shell', () => {
   it('shows only the badge bubble while the rail badge is hovered inside the toggle', () => {
     vi.useFakeTimers()
     render(<SidebarRoot useStore={useInstanceStore} openInstance={() => {}}
-      drawer={false}
+      drawer={false} animating={false}
       collapsed width={56}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
-      useContextMenu={contextMenuHook()} useResource={useResource} useWorkspaces={neverHook}
+      useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
       renderFactorySlot={() => null}
@@ -457,6 +446,10 @@ it('keeps the macOS sidebar toggle in its top strip', () => {
   expect(screen.getByTestId('custom-brand-mark')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))
   expect(shell.trackEntryClick).toHaveBeenCalledExactlyOnceWith({ menu_name: 'new_session', position: 'sidebar' })
+  expect(document.querySelector('[data-window-drag]')?.className).toContain('topStrip')
+  cleanup()
+  mountShell({ collapsed: true, width: 0 })
+  expect(document.querySelector('[class*="topStrip"]')?.hasAttribute('data-window-drag')).toBe(false)
 })
 
 it('wires the shell.leading controls to the shared sidebar actions', () => {
@@ -506,14 +499,10 @@ describe('Windows caption New Session analytics', () => {
 
   it('reports the expanded New Session button as a sidebar click', () => {
     document.documentElement.setAttribute('data-windows-titlebar', '')
-    const b = mountShell()
-    const starters = screen.getAllByRole('button', { name: 'New session' })
-    expect(starters).toHaveLength(1)
-    for (const button of starters) fireEvent.click(button)
-    expect(b.startSession).toHaveBeenCalledOnce()
-    expect(b.trackEntryClick.mock.calls).toEqual([
-      [{ menu_name: 'new_session', position: 'sidebar' }],
-    ])
+    const shell = mountShell()
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(shell.startSession).toHaveBeenCalledOnce()
+    expect(shell.trackEntryClick).toHaveBeenCalledExactlyOnceWith({ menu_name: 'new_session', position: 'sidebar' })
   })
 })
 

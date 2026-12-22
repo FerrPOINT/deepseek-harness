@@ -7,7 +7,9 @@
 
 import { describe, expect, onTestFinished, vi } from 'vitest'
 import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session/types'
-import { AttachmentId } from '@deepseek-ai/dsh-attachment'
+import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
+import type { LlmAttemptId } from '@deepseek-ai/dsh-llm/types'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
 import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
@@ -167,7 +169,7 @@ describe('live event path', () => {
   it('repairs a seq gap by repulling the tail page instead of appending a hole', async ({ mock, start }) => {
     const session = await opened(mock, start, plainTurn(SessionSeq(0), 0, 'a', 'b')) // tail seq = 5
     const repaired = [...plainTurn(SessionSeq(0), 0, 'a', 'b'), ...plainTurn(SessionSeq(6), 1, 'c', 'd')]
-    mock.remote.session.page.mockImplementation(pageRule(history(repaired)))
+    mock.remote.session.events.mockImplementation(pageRule(history(repaired)))
     // seq 9 with tail 5 → gap; the event detours to the buffer and one page refetch fires.
     await pushEvent(mock, ev.assistant(SessionSeq(9), 1, 'd'))
     await vi.waitFor(() => {
@@ -181,13 +183,179 @@ describe('live event path', () => {
   })
 })
 
+/** `count` consecutive plain Turns of six events each, starting at seq 0. */
+function turns(count: number): SessionEvent[] {
+  return Array.from({ length: count }, (_, turn) => plainTurn(SessionSeq(turn * 6), turn, `ask ${turn}`, `answer ${turn}`)).flat()
+}
+
+describe('buffered older pages', () => {
+  // 60 Turns hold 120 messages: the 50-message, two-Turn page rule cuts them into three pages.
+  const all = turns(60)
+
+  it('keeps only the last page visible and pages the buffered entries back without a request', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(all)))
+    await session.open()
+    session.bufferOlder()
+    const tail = eventSeqs(session)
+    expect(tail.length).toBeLessThan(all.length)
+    expect(tail.at(-1)).toBe(all.at(-1)!.seq)
+    expect(session.getSnapshot().hasMore).toBe(true)
+    while (session.getSnapshot().hasMore) {
+      await session.loadOlder({ deferConsumption: true })
+      expect(session.getSnapshot().historyLoadStatus).toBe('pendingConsumption')
+      expect(session.consumeOlder()).toBe(true)
+    }
+    expect(eventSeqs(session)).toEqual(all.map(event => event.seq))
+    expect(mock.log.requests(PAGE)).toHaveLength(0)
+  })
+
+  it('continues paging from the Host after the buffered entries run out', async ({ mock, start }) => {
+    const older = plainTurn(SessionSeq(0), 0, 'oldest', 'answer')
+    const window = turns(61).slice(6)
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(window, true)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older)))
+    await session.open()
+    session.bufferOlder()
+    await session.loadThrough(SessionSeq(6))
+    expect(eventSeqs(session)[0]).toBe(6)
+    expect(mock.log.requests(PAGE)).toHaveLength(0)
+    await session.loadOlder()
+    expect(mock.log.requests(PAGE)).toHaveLength(1)
+    expect(eventSeqs(session)[0]).toBe(0)
+    expect(session.getSnapshot().hasMore).toBe(false)
+  })
+
+  it('serves a turn jump from buffered entries in jump-sized pages without a request', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(all)))
+    await session.open()
+    session.bufferOlder()
+    const tailStart = eventSeqs(session)[0]!
+    await session.loadThrough(SessionSeq(tailStart - 1))
+    // A jump page asks for 200 messages, more than the buffered entries carry, so one page returns all of them.
+    expect(eventSeqs(session)).toEqual(all.map(event => event.seq))
+    expect(session.getSnapshot().hasMore).toBe(false)
+    expect(mock.log.requests(PAGE)).toHaveLength(0)
+  })
+
+  it('drops buffered entries with the stream on resync', async ({ mock, start }) => {
+    const older = plainTurn(SessionSeq(0), 0, 'oldest', 'answer')
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(all)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older, true)))
+    await session.open()
+    session.bufferOlder()
+    await session.resync()
+    await session.loadOlder()
+    expect(mock.log.requests(PAGE)).toHaveLength(0)
+    expect(eventSeqs(session)).toEqual(all.map(event => event.seq))
+  })
+
+  it('buffers again after live events grow the window and keeps the Host boundary of the first buffer', async ({ mock, start }) => {
+    const older = plainTurn(SessionSeq(0), 0, 'oldest', 'answer')
+    const window = turns(61).slice(6)
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(window, true)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older)))
+    await session.open()
+    session.bufferOlder()
+    const firstTail = eventSeqs(session)[0]!
+    for (const event of plainTurn(SessionSeq(366), 61, 'more', 'answer')) await pushEvent(mock, event)
+    for (const event of turns(80).slice(372)) await pushEvent(mock, event)
+    session.bufferOlder()
+    expect(eventSeqs(session)[0]).toBeGreaterThan(firstTail)
+    while (session.getSnapshot().hasMore) await session.loadOlder()
+    expect(eventSeqs(session)[0]).toBe(0)
+    expect(mock.log.requests(PAGE)).toHaveLength(1)
+  })
+
+  it('repairs a live seq gap from the Host while older entries are buffered', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(all)))
+    mock.remote.session.events.mockImplementation(pageRule(history(turns(61))))
+    await session.open()
+    session.bufferOlder()
+    await pushEvent(mock, ev.assistant(SessionSeq(363), 60, 'late'))
+    await vi.waitFor(() => { expect(eventSeqs(session).at(-1)).toBe(363) })
+    expect(session.getSnapshot().openError).toBeNull()
+    expect(mock.log.requests(PAGE)).toHaveLength(1)
+  })
+
+  it('stays cold when a disconnect lands while a resync tears down its stream', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(turns(2))))
+    await session.open()
+    const resynced = session.resync()
+    await session.disconnect()
+    await resynced
+    expect(session.getSnapshot().openState).toBe('cold')
+    expect(mock.log.requests(FOLLOW)).toHaveLength(1)
+  })
+
+  it('keeps the start-of-history marker after a short window grows live and its buffer runs out', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(turns(2))))
+    await session.open()
+    // 30 Turns exceed one page by a few Turns, so the buffer holds a single page.
+    for (const event of turns(30).slice(12)) await pushEvent(mock, event)
+    session.bufferOlder()
+    expect(session.getSnapshot().hasMore).toBe(true)
+    await session.loadOlder()
+    expect(session.getSnapshot()).toMatchObject({ hasMore: false, historyWasPartial: true })
+    expect(mock.log.requests(PAGE)).toHaveLength(0)
+  })
+
+  it('consumes an arrived older page before buffering', async ({ mock, start }) => {
+    const older = plainTurn(SessionSeq(0), 0, 'oldest', 'answer')
+    const window = turns(61).slice(6)
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(window, true)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older)))
+    await session.open()
+    await session.loadOlder({ deferConsumption: true })
+    expect(session.getSnapshot().historyLoadStatus).toBe('pendingConsumption')
+    session.bufferOlder()
+    expect(session.getSnapshot()).toMatchObject({ historyLoadStatus: 'idle', hasMore: true })
+    while (session.getSnapshot().hasMore) await session.loadOlder()
+    expect(eventSeqs(session)).toEqual(turns(61).map(event => event.seq))
+    expect(mock.log.requests(PAGE)).toHaveLength(1)
+  })
+
+  it('buffers nothing for a short, closed, or paging window', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    session.bufferOlder()
+    mock.stream(FOLLOW, followScript(history(turns(2))))
+    await session.open()
+    session.bufferOlder()
+    expect(eventSeqs(session)).toEqual(turns(2).map(event => event.seq))
+    expect(session.getSnapshot().hasMore).toBe(false)
+  })
+
+  it('disconnects to a cold Session that keeps nothing of its window and reconnects as a first open', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(all)))
+    await session.open()
+    session.bufferOlder()
+    await session.disconnect()
+    expect(session.getSnapshot()).toMatchObject({ openState: 'cold', hasMore: false })
+    expect(eventSeqs(session)).toEqual([])
+    await session.disconnect()
+    mock.stream(FOLLOW, followScript(history(all)))
+    await session.open()
+    expect(eventSeqs(session)).toEqual(all.map(event => event.seq))
+    expect(mock.log.requests(FOLLOW)).toHaveLength(2)
+  })
+})
+
 describe('paging', () => {
   it('prepends an older page and keeps seq continuity', async ({ mock, start }) => {
     const older = plainTurn(SessionSeq(0), 0, '旧问', '旧答')
     const newer = plainTurn(SessionSeq(6), 1, '新问', '新答')
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(history(newer, true)))
-    mock.remote.session.page.mockImplementation(pageRule(history(older)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older)))
     await session.open()
     await session.loadOlder()
     const snapshot = session.getSnapshot()
@@ -204,7 +372,7 @@ describe('paging', () => {
     const newer = plainTurn(SessionSeq(6), 1, 'new', 'answer')
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(history(newer, true)))
-    mock.remote.session.page.mockImplementation(pageRule(history(older)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older)))
     await session.open()
     await session.loadOlder({ deferConsumption: true })
     expect(session.getSnapshot()).toMatchObject({ historyLoadStatus: 'pendingConsumption', loadingOlder: false, hasMore: true })
@@ -238,7 +406,7 @@ describe('paging', () => {
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(history(newer, true)))
     const gate = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockReturnValueOnce(gate.promise)
+    mock.remote.session.events.mockReturnValueOnce(gate.promise)
     await session.open()
     const preparing = session.loadOlder({ deferConsumption: true })
     expect(session.getSnapshot()).toMatchObject({ historyLoadStatus: 'loading', loadingOlder: true })
@@ -255,7 +423,7 @@ describe('paging', () => {
     const newer = plainTurn(SessionSeq(6), 1, 'new', 'answer')
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(history(newer, true)))
-    mock.remote.session.page.mockImplementation(pageRule(history(older)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older)))
     await session.open()
     await session.loadOlder({ deferConsumption: true })
     await session.loadOlder()
@@ -269,7 +437,7 @@ describe('paging', () => {
     const newer = plainTurn(SessionSeq(6), 1, 'new', 'answer')
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(history(newer, true)))
-    mock.remote.session.page.mockImplementation(pageRule(history(older)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older)))
     await session.open()
     const obsolete = Promise.withResolvers<undefined>()
     const prepend = vi.spyOn(SessionEventStream.prototype, 'prepend').mockImplementationOnce(() => obsolete.promise)
@@ -296,7 +464,7 @@ describe('paging', () => {
     const session = await sessionBench(mock, start, SID)
     expect(session.getSnapshot().historyWasPartial).toBe(false)
     mock.stream(FOLLOW, followScript(history(newer, true)))
-    mock.remote.session.page.mockImplementation(pageRule(history(older)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older)))
     await session.open()
     expect(session.getSnapshot().historyWasPartial).toBe(true)
     await session.loadOlder()
@@ -319,12 +487,12 @@ describe('paging', () => {
   it('reports no progress and allows an explicit retry to confirm exhaustion', async ({ mock, start }) => {
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(history(plainTurn(SessionSeq(6), 1, 'new', 'answer'), true)))
-    mock.remote.session.page.mockImplementation(pageRule(history([], true)))
+    mock.remote.session.events.mockImplementation(pageRule(history([], true)))
     await session.open()
     await session.loadOlder({ deferConsumption: true })
     expect(session.getSnapshot()).toMatchObject({ historyLoadStatus: 'error', loadingOlder: false, hasMore: true })
     expect(session.consumeOlder()).toBe(false)
-    mock.remote.session.page.mockImplementation(pageRule(history([], false)))
+    mock.remote.session.events.mockImplementation(pageRule(history([], false)))
     await session.loadOlder({ deferConsumption: true })
     expect(session.getSnapshot()).toMatchObject({ historyLoadStatus: 'idle', loadingOlder: false, hasMore: false })
     expect(mock.log.requests(PAGE)).toHaveLength(2)
@@ -336,7 +504,7 @@ describe('paging', () => {
     const newest = plainTurn(SessionSeq(12), 2, 'newest', 'answer')
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(history(newest, true)))
-    mock.remote.session.page.mockImplementation(pageRule(request => history(
+    mock.remote.session.events.mockImplementation(pageRule(request => history(
       request.beforeSeq === 12 ? middle : oldest, request.beforeSeq === 12,
     )))
     await session.open()
@@ -352,7 +520,7 @@ describe('paging', () => {
     const older = plainTurn(SessionSeq(0), 0, 'old', 'answer')
     const newer = plainTurn(SessionSeq(6), 1, 'new', 'answer')
     mock.stream(FOLLOW, followScript(history(newer, true)))
-    mock.remote.session.page.mockImplementation(pageRule(history(older)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older)))
     await session.open()
     await session.loadOlder({ deferConsumption: true })
     await session.resync()
@@ -367,7 +535,7 @@ describe('paging', () => {
     const newer = plainTurn(SessionSeq(6), 1, 'new', 'answer')
     mock.stream(FOLLOW, followScript(history(newer, true)))
     const page = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockReturnValueOnce(page.promise)
+    mock.remote.session.events.mockReturnValueOnce(page.promise)
     await session.open()
     const loading = session.loadOlder({ deferConsumption: true })
     await vi.waitFor(() => { expect(mock.log.requests(PAGE)).toHaveLength(1) })
@@ -382,7 +550,7 @@ describe('paging', () => {
     })
     expect(session.consumeOlder()).toBe(false)
     expect(eventSeqs(session)).toEqual(newer.map(event => event.seq))
-    mock.remote.session.page.mockImplementation(pageRule(history(older)))
+    mock.remote.session.events.mockImplementation(pageRule(history(older)))
     await session.loadOlder()
     expect(eventSeqs(session)).toEqual([...older, ...newer].map(event => event.seq))
   })
@@ -409,7 +577,7 @@ describe('paging', () => {
   it('reports a discontinuous older page without claiming history exhaustion', async ({ mock, start }) => {
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(history(plainTurn(SessionSeq(10), 1, '新', '页'), true)))
-    mock.remote.session.page.mockImplementation(pageRule(history(plainTurn(SessionSeq(0), 0, '断', '层'), true))) // tail seq 5, but baseSeq is 10 → hole
+    mock.remote.session.events.mockImplementation(pageRule(history(plainTurn(SessionSeq(0), 0, '断', '层'), true))) // tail seq 5, but baseSeq is 10 → hole
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
       await session.open()
@@ -432,8 +600,8 @@ describe('paging', () => {
     await session.open()
 
     const gate = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockImplementation(pageRule(request => (request.beforeSeq === 12 ? history(middle, true) : history(oldest))))
-    mock.remote.session.page.mockReturnValueOnce(gate.promise)
+    mock.remote.session.events.mockImplementation(pageRule(request => (request.beforeSeq === 12 ? history(middle, true) : history(oldest))))
+    mock.remote.session.events.mockReturnValueOnce(gate.promise)
     const jump = session.loadThrough(SessionSeq(0))
     expect(session.getSnapshot()).toMatchObject({ historyLoadStatus: 'loading', loadingOlder: true })
     gate.resolve(history(middle, true))
@@ -468,7 +636,7 @@ describe('paging', () => {
     await session.open()
     const secondRequested = Promise.withResolvers<undefined>()
     const lastPage = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockImplementation(pageRule((request) => {
+    mock.remote.session.events.mockImplementation(pageRule((request) => {
       if (request.beforeSeq === 12) return history(middle, true)
       secondRequested.resolve(undefined)
       return lastPage.promise
@@ -505,7 +673,7 @@ describe('paging', () => {
     await session.open()
     const changed = vi.fn()
     onTestFinished(session.eventSource.subscribe(changed))
-    mock.remote.session.page.mockImplementation(pageRule(request => request.beforeSeq === 12
+    mock.remote.session.events.mockImplementation(pageRule(request => request.beforeSeq === 12
       ? history(middle, true)
       : err(new RemoteError('gateway/internal', 'page unavailable', {}))))
 
@@ -523,7 +691,7 @@ describe('paging', () => {
     await session.open()
     const secondRequested = Promise.withResolvers<undefined>()
     const lastPage = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockImplementation(pageRule((request) => {
+    mock.remote.session.events.mockImplementation(pageRule((request) => {
       if (request.beforeSeq === 12) return history(plainTurn(SessionSeq(6), 1, 'middle', 'answer'), true)
       secondRequested.resolve(undefined)
       return lastPage.promise
@@ -549,8 +717,8 @@ describe('paging', () => {
     await session.open()
 
     const gate = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockImplementation(pageRule(history(oldest)))
-    mock.remote.session.page.mockReturnValueOnce(gate.promise)
+    mock.remote.session.events.mockImplementation(pageRule(history(oldest)))
+    mock.remote.session.events.mockReturnValueOnce(gate.promise)
     const first = session.loadThrough(SessionSeq(6))
     const second = session.loadThrough(SessionSeq(0))
     gate.resolve(history(middle, true))
@@ -570,7 +738,7 @@ describe('paging', () => {
 
     // A plain single-page pull holds the busy flag while the jump is refused.
     const gate = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockReturnValueOnce(gate.promise)
+    mock.remote.session.events.mockReturnValueOnce(gate.promise)
     const older = session.loadOlder()
     await session.loadThrough(SessionSeq(0)) // refused: must not park seq 0 anywhere
     gate.resolve(history(middle, true))
@@ -578,7 +746,7 @@ describe('paging', () => {
 
     // A later jump to a nearer seq pages exactly to it — a leaked 0 target
     // would keep pulling three-event pages all the way to the head.
-    mock.remote.session.page.mockImplementation(pageRule((request) => {
+    mock.remote.session.events.mockImplementation(pageRule((request) => {
       const start = (request.beforeSeq ?? 0) - 3
       return history(
         [ev.user(SessionSeq(start), `u${String(start)}`), ev.user(SessionSeq(start + 1), `u${String(start + 1)}`), ev.user(SessionSeq(start + 2), `u${String(start + 2)}`)],
@@ -598,7 +766,7 @@ describe('paging', () => {
     await session.open()
 
     const gate = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockReturnValueOnce(gate.promise)
+    mock.remote.session.events.mockReturnValueOnce(gate.promise)
     const jump = session.loadThrough(SessionSeq(0))
     // The address is rebuilt while the first page is in flight; the same follow script serves the new generation.
     const rebuilt = session.resync()
@@ -615,7 +783,7 @@ describe('paging', () => {
   it('loadThrough stops on a page that makes no progress instead of looping', async ({ mock, start }) => {
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(history(plainTurn(SessionSeq(12), 2, 'x', 'y'), true)))
-    mock.remote.session.page.mockImplementation(pageRule(history([], true))) // empty page still claiming more history
+    mock.remote.session.events.mockImplementation(pageRule(history([], true))) // empty page still claiming more history
     await session.open()
     await session.loadThrough(SessionSeq(0))
     expect(session.getSnapshot()).toMatchObject({ historyLoadStatus: 'error', loadingOlder: false })
@@ -626,7 +794,7 @@ describe('paging', () => {
     const session = await sessionBench(mock, start, SID)
     const newest = plainTurn(SessionSeq(12), 2, 'x', 'y')
     mock.stream(FOLLOW, followScript(history(newest, true)))
-    mock.remote.session.page.mockImplementation(pageRule(history([], false)))
+    mock.remote.session.events.mockImplementation(pageRule(history([], false)))
     await session.open()
     await session.loadThrough(SessionSeq(0))
     expect(session.getSnapshot()).toMatchObject({ historyLoadStatus: 'idle', loadingOlder: false, hasMore: false })
@@ -641,7 +809,7 @@ describe('paging', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const prepend = vi.spyOn(SessionEventStream.prototype, 'prepend')
     try {
-      mock.remote.session.page.mockImplementation(() => Promise.reject(new Error('page wire down')))
+      mock.remote.session.events.mockImplementation(() => Promise.reject(new Error('page wire down')))
       await session.loadThrough(SessionSeq(0))
       expect(errorSpy).not.toHaveBeenCalled() // the proxy folds the throw into a Remote failure, as the generated client would
       expect(session.getSnapshot().loadingOlder).toBe(false)
@@ -660,7 +828,7 @@ describe('paging', () => {
     mock.stream(FOLLOW, followScript(history(plainTurn(SessionSeq(6), 1, 'x', 'y'), true)))
     await session.open()
     const gate = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockImplementation(pageRule(gate.promise))
+    mock.remote.session.events.mockImplementation(pageRule(gate.promise))
     const first = session.loadOlder()
     const second = session.loadOlder()
     gate.resolve(history(plainTurn(SessionSeq(0), 0, 'a', 'b')))
@@ -900,7 +1068,7 @@ describe('prompt and cancel errors', () => {
 
   it('sends the complete image reference and decodes the gateway response', async ({ mock, start }) => {
     const session = await sessionBench(mock, start, SID)
-    const attachment = { attachmentId: AttachmentId('attachment-1'), mediaType: 'image/png' as const,
+    const attachment = { attachmentId: brandString<AttachmentId>('attachment-1'), mediaType: 'image/png' as const,
       bytes: 1, width: 1, height: 1, name: 'picture.png', originalDimensions: { width: 2, height: 2 } }
     const result = await session.readAttachment(attachment)
     expect(result).toEqual({
@@ -920,7 +1088,7 @@ describe('prompt and cancel errors', () => {
     const failure = new RemoteError('gateway/internal', 'attachment unavailable', {})
     mock.remote.session.attachment.mockResolvedValueOnce(err(failure))
     await expect(session.readAttachment({
-      attachmentId: AttachmentId('missing'), mediaType: 'image/png', bytes: 1, width: 1, height: 1,
+      attachmentId: brandString<AttachmentId>('missing'), mediaType: 'image/png', bytes: 1, width: 1, height: 1,
     })).resolves.toMatchObject({ ok: false, error: failure })
   })
 
@@ -995,12 +1163,12 @@ describe('remaining branches', () => {
     mock.stream(FOLLOW, followScript(history(plainTurn(SessionSeq(6), 1, 'x', 'y'), true)))
     await session.open()
     // err result: window unchanged
-    mock.remote.session.page.mockResolvedValue(err(new RemoteError('gateway/internal', 'x', {})))
+    mock.remote.session.events.mockResolvedValue(err(new RemoteError('gateway/internal', 'x', {})))
     await session.loadOlder()
     expect(eventSeqs(session)).toHaveLength(6)
     expect(session.getSnapshot().hasMore).toBe(true)
     // empty page: hasMore adopts the response
-    mock.remote.session.page.mockImplementation(pageRule(history([])))
+    mock.remote.session.events.mockImplementation(pageRule(history([])))
     await session.loadOlder()
     expect(session.getSnapshot().hasMore).toBe(false)
     // hasMore false now: further loadOlder is a guard no-op
@@ -1013,7 +1181,7 @@ describe('remaining branches', () => {
     const prepend = vi.spyOn(SessionEventStream.prototype, 'prepend')
     try {
       await session.resync()
-      mock.remote.session.page.mockImplementation(() => Promise.reject(new Error('page wire down')))
+      mock.remote.session.events.mockImplementation(() => Promise.reject(new Error('page wire down')))
       await session.loadOlder()
       expect(errorSpy).not.toHaveBeenCalled()
       expect(session.getSnapshot().loadingOlder).toBe(false)
@@ -1042,6 +1210,38 @@ describe('remaining branches', () => {
     expect(notified).toBe(seen)
   })
 
+  it('appends live Assistant chunks to the event feed without publishing a Session snapshot', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history([])))
+    await session.open()
+    const attemptId = brandString<LlmAttemptId>('live-attempt')
+    const snapshot = session.getSnapshot()
+    const published = vi.fn()
+    onTestFinished(session.subscribe(published))
+
+    mock.streams.push(FOLLOW, {
+      type: 'assistant-stream',
+      frame: { type: 'start', attemptId, revision: 1, startedAfterSeq: -1, turn: 1, step: 1 },
+    })
+    for (const index of [0, 1, 2]) {
+      mock.streams.push(FOLLOW, {
+        type: 'assistant-stream',
+        frame: {
+          type: 'chunk', attemptId, revision: index + 2, index, time: 1,
+          chunk: { type: 'text-delta', index: 0, text: 'live' },
+        },
+      })
+    }
+    await mock.streams.drained(FOLLOW)
+    await vi.waitFor(() => {
+      expect(windowEntries(session).map(entry => entry.event.type)).toEqual(Array(3).fill('assistant/live-chunk'))
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(published).not.toHaveBeenCalled()
+    expect(session.getSnapshot()).toBe(snapshot)
+  })
+
   it('records an opening page that does not end at the opening cursor', async ({ mock, start }) => {
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(history(plainTurn(SessionSeq(0), 0, 'a', 'b')), { cursor: 11 }))
@@ -1055,12 +1255,13 @@ describe('remaining branches', () => {
     expect(eventSeqs(session)).toEqual([])
   })
 
-  it('deduplicates repeated running flips and records removal', async ({ mock, start }) => {
+  it('deduplicates repeated running and removal flips', async ({ mock, start }) => {
     const session = await sessionBench(mock, start, SID)
     const before = session.getSnapshot()
     session.handleRunning(false) // already false: dedup branch
+    session.handleRemoved(false)
     expect(session.getSnapshot()).toBe(before)
-    session.handleRemoved()
+    session.handleRemoved(true)
     expect(session.getSnapshot().removed).toBe(true)
   })
 
@@ -1093,7 +1294,7 @@ describe('remaining branches', () => {
     mock.stream(FOLLOW, followScript(history(plainTurn(SessionSeq(0), 0, 'a', 'b'))))
     await session.open()
     const gate = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockImplementation(pageRule(gate.promise))
+    mock.remote.session.events.mockImplementation(pageRule(gate.promise))
     await pushEvent(mock, ev.user(SessionSeq(9), '洞一'))
     await pushEvent(mock, ev.user(SessionSeq(10), '洞二'))
     await vi.waitFor(() => { expect(mock.log.requests(PAGE)).toHaveLength(1) })
@@ -1132,7 +1333,7 @@ describe('remaining branches', () => {
     mock.stream(FOLLOW, followScript(history(plainTurn(SessionSeq(0), 0, 'a', 'b'))))
     await session.open()
     const repairPull = Promise.withResolvers<RemoteResult<SessionEventsPage>>()
-    mock.remote.session.page.mockImplementation(pageRule(repairPull.promise))
+    mock.remote.session.events.mockImplementation(pageRule(repairPull.promise))
     await pushEvent(mock, ev.user(SessionSeq(9), '洞'))
     await vi.waitFor(() => { expect(mock.log.requests(PAGE)).toHaveLength(1) })
     mock.stream(FOLLOW, followScript(history(plainTurn(SessionSeq(6), 1, 'c', 'd'))))
@@ -1180,7 +1381,7 @@ describe('resync', () => {
       stream.push(frame(ev.user(SessionSeq(17), '后到高位')))
       stream.push(frame(ev.user(SessionSeq(16), '后到低位')))
     })
-    mock.remote.session.page.mockImplementation(pageRule(history([
+    mock.remote.session.events.mockImplementation(pageRule(history([
       ...plainTurn(SessionSeq(10), 2, '终', '页'),
       ev.user(SessionSeq(16), '后到低位'),
       ev.user(SessionSeq(17), '后到高位'),

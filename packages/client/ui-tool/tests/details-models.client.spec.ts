@@ -12,7 +12,8 @@ import { renderList, renderRead, renderSpawn } from '@deepseek-ai/dsh-tool-termi
 import { formatSpillNotice } from '@deepseek-ai/dsh-spill-policy/notice'
 import { detailBadge, detailJson, detailList, detailRecord, inspectionItems, nonempty } from '../src/client/tool/models/detail-model-shared.ts'
 import { detailsCardModel } from '../src/client/tool/models/details-card-model.ts'
-import { SpillLocator } from '@deepseek-ai/dsh-spill'
+import type { SpillLocator } from '@deepseek-ai/dsh-spill'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 
 const t = makeTranslate(en, commonEn)
@@ -54,6 +55,26 @@ describe('shared detail values', () => {
 })
 
 describe('control detail adapters', () => {
+  it('shows Session message acceptance with the recorded target, content, and receipt', () => {
+    const args = { session_id: 'session-review', message: 'Review the change\nCheck the result.' }
+    const text = JSON.stringify({ message_id: 'message-accepted' })
+    expect(details('session_send_message', text, args)).toMatchObject({
+      summary: 'session-review · Accepted',
+      items: [{
+        title: 'session-review',
+        description: args.message,
+        badge: { label: 'Accepted', tone: 'success' },
+        fields: [{ label: 'Message ID', value: 'message-accepted' }],
+      }],
+    })
+    const translate = makeTranslate(zh, commonZh)
+    expect(detailsCardModel(output('session_send_message', text, args), translate, 'zh-CN')?.items[0]?.badge?.label)
+      .toBe(translate('detail.status.accepted'))
+    for (const malformed of ['null', '[]', '{}', '{"message_id":1}', '{"message_id":" "}']) {
+      expect(details('session_send_message', malformed, args)).toBeNull()
+    }
+  })
+
   it('localizes unreadable catalog statuses in English and Chinese', () => {
     const states = ['corrupt', 'unsupported', 'unavailable']
     for (const [dictionary, common, locale, labels] of [
@@ -109,6 +130,11 @@ describe('control detail adapters', () => {
       { title: 'root agent', subtitle: 'lead', badge: { label: 'Running', tone: 'info' }, fields: [] },
       { title: 'reviewer', badge: { label: 'Inactive', tone: 'warning' }, fields: [] },
     ])
+    expect(details('list_agents', 'Subagent capacity: running=2, limit=8\nlead [running] — root agent\nreviewer/checker [inactive] — Check tests\nold-id [unavailable]')).toEqual(agents)
+    expect(details('list_agents', JSON.stringify({
+      running: 2, limit: 8,
+      agents: [{ name: 'lead', status: 'running', description: 'root agent' }, { name: 'reviewer', status: 'inactive' }],
+    }))).toEqual(structured)
     expect(details('list_agents', 'reviewer running')).toBeNull()
     expect(details('list_agents', '(no subagents)')?.empty).toBe('No results')
     expect(details('job_list', 'j1 [bash] running — Build')?.items[0]?.fields).toContainEqual({ label: 'Type', value: 'bash' })
@@ -221,17 +247,15 @@ describe('inspection detail adapters', () => {
     header: { id: id as never, createdAt: 1_000, parentSession: undefined }, live, persisted,
   })
 
-  it('accepts Cordis, workflow, and Ralph producer results', () => {
+  it('accepts Cordis inspection results', () => {
+    expect(details('cordis_inspect', '{"providers":[{"name":"Service","status":"ready"}]}')?.summary).toBe('1 inspect providers')
+    expect(details('cordis_inspect', '{"provider":"Service","method":"get","data":{"value":1}}')?.summary).toBe('Service.get')
+    expect(details('cordis_inspect', '{}')).toBeNull()
     expect(details('cordis_inspect_list', '{"providers":[{"name":"Service","status":"ready"}]}')?.summary).toBe('1 inspect providers')
     expect(details('cordis_inspect_query', '{"provider":"Service","method":"get","data":{"value":1}}')?.summary).toBe('Service.get')
     expect(details('cordis_inspect_self', '{"mode":"client","plugins":[]}')?.summary).toBe('0 dynamic plugins')
     expect(details('cordis_inspect_self', '{"mode":"host","packageId":"pkg","value":1}')?.summary).toBe('host')
     expect(details('cordis_inspect_self', '{"mode":"host","value":1}', { pluginId: 'plugin-1' })?.summary).toBe('plugin-1')
-    expect(details('workflow', 'workflow "flow" completed (1 agent).\nReturn value:\n{"ok":true}', { code: 'return true' })?.items[0]?.fields).toContainEqual({ label: 'Agents started', value: '1' })
-    const report = JSON.stringify({ summary: 'Done', evidence: ['checked'], nextSteps: ['ship'], blocker: '' }, null, 2)
-    expect(details('ralph', `Ralph worker reported completion after 2 rounds.\nFinal report:\n${report}`, { objective: 'Ship' })?.items[0]).toMatchObject({ title: 'Done', lines: ['checked'] })
-    expect(details('ralph', `Ralph worker reported a blocker after 1 round.\nFinal report:\n${JSON.stringify({ summary: 'Blocked', evidence: [], nextSteps: [], blocker: 'No key' })}`)?.items[0]?.badge?.label).toBe('Worker reported a blocker')
-    expect(details('ralph', `Ralph reached its 3 rounds limit; the worker reported work remaining.\nFinal report:\n${JSON.stringify({ summary: 'Limited', evidence: [], nextSteps: [], blocker: '' })}`)?.items[0]?.badge?.label).toBe('Round limit reached')
   })
 
   it('uses the session-query producer presentation for searches, reads, and traces', () => {
@@ -282,17 +306,11 @@ describe('inspection detail adapters', () => {
   })
 
   it('retains generic output for malformed or spilled inspection results', () => {
-    expect(details('workflow', 'bad')).toBeNull()
     expect(details('session_trace', 'Session s1 — title\nCreated: invalid\nAvailability: unavailable\n\nAncestors (nearest first):\n- none (target is a root session)\n\nDescendants:\n- none')?.items[0]?.fields).toContainEqual({ label: 'Time', value: 'invalid' })
-    const notice = formatSpillNotice({ kind: 'exact', count: 100 }, { locator: SpillLocator('/tmp/result.txt'), retrievalHint: 'Read it with read' })
+    const notice = formatSpillNotice({ kind: 'exact', count: 100 }, { locator: brandString<SpillLocator>('/tmp/result.txt'), retrievalHint: 'Read it with read' })
     expect(details('session_event_trace', `Session s1 — title\nCreated: 1970-01-01T00:00:00.000Z\n\n${notice}`)).toBeNull()
     expect(details('session_search', 'not a result')).toBeNull()
     expect(details('session_event_read', 'not a result')).toBeNull()
-    expect(details('workflow', 'workflow "flow" completed (1 agent).\nReturn value:\nnot-json')).toBeNull()
-    expect(details('ralph', 'Ralph worker reported completion after 1 round.\nFinal report:\nnot-json')).toBeNull()
-    expect(details('ralph', 'Ralph worker reported completion after 1 round.\nFinal report:\n{"summary":"x","evidence":[1],"nextSteps":[],"blocker":""}')).toBeNull()
-    expect(details('ralph', 'Ralph worker reported completion after 1 round.\nFinal report:\n{"summary":"x","evidence":[],"nextSteps":[1],"blocker":""}')).toBeNull()
-    expect(details('ralph', 'Unknown result\nFinal report:\n{"summary":"x","evidence":[],"nextSteps":[],"blocker":""}')).toBeNull()
     expect(details('session_search', '1. Session s1 — title\n   Created: 2026-01-01T00:00:00.000Z')).not.toBeNull()
     expect(details('session_search', '1. Session — title')).toBeNull()
     expect(details('session_event_search', '1. seq bad | tool/call | current | 2026-01-01T00:00:00.000Z')).toBeNull()

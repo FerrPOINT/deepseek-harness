@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
-import { IconChevronDownOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconChevronDownOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SidebarRootComponentProps } from './contract/slots.ts'
 import type { DshInstance } from './instance-registry.ts'
 import css from './InstanceSwitcher.module.css'
@@ -21,17 +21,19 @@ export function InstanceSwitcher({ mark, buildVersion, t, useStore, openInstance
   const currentUrl = window.location.origin
   const current = instances.find(instance => instance.url === currentUrl)
   const currentName = current?.name ?? t('instance.local')
+  const closeMenu = useCallback((): void => { setMenuOpen(false) }, [])
+  const toggleMenu = useCallback((): void => { setMenuOpen(open => !open) }, [])
 
-  const selectInstance = (selectedUrl: string): void => {
+  const selectInstance = useCallback((selectedUrl: string): void => {
     setMenuOpen(false)
     if (selectedUrl === currentUrl) return
     openInstance(selectedUrl)
-  }
+  }, [currentUrl, openInstance])
 
   return (
     <Menu
       open={menuOpen}
-      onClose={() => { setMenuOpen(false) }}
+      onClose={closeMenu}
       portal
       compact
       selectedId={currentUrl}
@@ -54,7 +56,7 @@ export function InstanceSwitcher({ mark, buildVersion, t, useStore, openInstance
           aria-label={`${t('instance.switch')}: ${currentName}`}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          onClick={() => { setMenuOpen(open => !open) }}
+          onClick={toggleMenu}
         >
           <span className={css.mark} aria-hidden="true">{mark}</span>
           <span className={css.identity}>

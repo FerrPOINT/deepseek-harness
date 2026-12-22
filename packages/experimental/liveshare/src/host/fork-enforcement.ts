@@ -1,33 +1,20 @@
 /**
- * The host's real enforcement wiring for one forked child.
- *
- * Three parts must land before a child counts as enforced: a producer on the child's own scoped
- * runtime that resolves each execution's paths through the host's filesystem and records the verdict
- * for that exact execution, the monotonic guard that refuses whatever the verdict did not confirm,
- * and the fork-scoped replacements that check a resolved target against the granted root and delegate
- * with that target's canonical path.
- *
- * The child's authorized root is the workspace its own session was granted, never the owner's
- * deployment default. Containment is checked on the resolved path before the deployment's tool or the
- * backend opens it again by path, so a symlink swapped in between can redirect the operation; the
- * write still passes the backend's own sandbox policy. Kernel-grade isolation of untrusted code remains
- * `ctx.shell`'s job.
+ * Confine fork operations to the child's granted workspace. Check each execution's own verdict and
+ * delegate canonical paths. An ancestor symlink can still change before open, so the backend must enforce
+ * its own sandbox policy.
+ * @see [Session tiers](../../README.md#session-tiers)
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type {
-  FsEditOutcome,
-  FsEditRequest,
-  FsTarget,
-  FsVersion,
-  FsWriteOutcome,
-  FsWriteIntent,
-} from '@deepseek-ai/dsh-fs'
-import type { PreToolDecision, ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools'
+import { FsError, type FileSystem, type FsTarget } from '@deepseek-ai/dsh-fs'
+import {
+  ToolArgsError, type PreToolDecision, type ToolDefinition, type ToolExecution, type ToolsService,
+} from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
+import { forkToolDenial, LiveshareForkDeniedError } from './fork-errors.ts'
 import { forkToolGuard, installChildEnforcement, type ForkToolExecution } from './fork-tool-guard.ts'
 import { READ_ONLY_FORK_CEILING, WRITE_FORK_CEILING } from './fork-policy.ts'
 import type { ForkRegistry } from './fork-registry.ts'
@@ -201,7 +188,7 @@ export function installSourceSessionAccess(target: SourceSessionAccess): SourceS
    */
   const register = (name: string, deployment: ToolDefinition, execute: ToolDefinition['execute']): boolean => {
     try {
-      disposers.push(context.tools.register({ ...deployment, execute }))
+      disposers.push(context.tools.register(localReplacement(deployment, execute)))
       installed.add(name)
       return true
     } catch (error: unknown) {
@@ -237,7 +224,7 @@ export function installSourceSessionAccess(target: SourceSessionAccess): SourceS
       const input = isRecord(args) ? args : {}
       const call = profile.call(input)
       if (call === undefined) {
-        throw new Error(`a shared session may only use ${profile.name} with the paths it declares`)
+        throw new ToolArgsError([`a shared session may only use ${profile.name} with the paths it declares`])
       }
       // A pathless search reads the workspace default, so its replacement supplies the working directory
       // as the root it checks and hands to the tool.
@@ -263,12 +250,12 @@ export function installSourceSessionAccess(target: SourceSessionAccess): SourceS
       await target.refreshAuthorization?.()
       // The Session's current shares decide, not the tier the layer was installed for: a share can
       // narrow to view while this layer stays mounted.
-      if (!gate.mayWrite()) throw new Error('this share does not allow writing this Session')
+      if (!gate.mayWrite()) throw new LiveshareForkDeniedError('this share does not allow writing this Session', 'FORK_TOOL_NOT_PERMITTED')
       const input = isRecord(args) ? args : {}
       const requested = input.file_path
       const content = input.content
       if (typeof requested !== 'string' || requested === '' || typeof content !== 'string') {
-        throw new Error('a shared session may only write a named file with text content')
+        throw new ToolArgsError(['a shared session may only write a named file with text content'])
       }
       const candidate = await fs.resolve(requested, { cwd: target.cwd, signal: exec.signal })
       assertGranted(fs, target.grantedRoot, candidate, 'write')
@@ -280,7 +267,7 @@ export function installSourceSessionAccess(target: SourceSessionAccess): SourceS
       const policy = target.resolvePolicy()
       // The shares can narrow while the intent awaited: the final refresh above reads the new state, so
       // ask the gate again before anything is written instead of trusting the earlier verdict.
-      if (!gate.mayWrite()) throw new Error('this share does not allow writing this Session')
+      if (!gate.mayWrite()) throw new LiveshareForkDeniedError('this share does not allow writing this Session', 'FORK_TOOL_NOT_PERMITTED')
       const outcome = await fs.writeText(candidate, content, intent, exec.signal, policy)
       // The published version is this caller's own next basis, exactly as the shipped write records it:
       // without it a second write of the same file would meet a policy that saw nothing since the read.
@@ -300,10 +287,10 @@ export function installSourceSessionAccess(target: SourceSessionAccess): SourceS
     register(FORK_EDIT_TOOL, deploymentEdit, async (args, exec) => {
       if (!confined(exec)) return await deploymentEdit.execute(args, exec)
       await target.refreshAuthorization?.()
-      if (!gate.mayWrite()) throw new Error('this share does not allow writing this Session')
+      if (!gate.mayWrite()) throw new LiveshareForkDeniedError('this share does not allow writing this Session', 'FORK_TOOL_NOT_PERMITTED')
       const edit = sharedEditArguments(args)
       if (edit === undefined) {
-        throw new Error('a shared session may only edit a named file by replacing non-empty text')
+        throw new ToolArgsError(['a shared session may only edit a named file by replacing non-empty text'])
       }
       const candidate = await fs.resolve(edit.filePath, { cwd: target.cwd, signal: exec.signal })
       assertGranted(fs, target.grantedRoot, candidate, 'write')
@@ -312,7 +299,7 @@ export function installSourceSessionAccess(target: SourceSessionAccess): SourceS
       const intent = await context.waterfall('fs/edit-intent', candidate, exec, () => undefined)
       await target.refreshAuthorization?.()
       const policy = target.resolvePolicy()
-      if (!gate.mayWrite()) throw new Error('this share does not allow writing this Session')
+      if (!gate.mayWrite()) throw new LiveshareForkDeniedError('this share does not allow writing this Session', 'FORK_TOOL_NOT_PERMITTED')
       const outcome = await fs.editText(
         candidate,
         { oldString: edit.oldString, newString: edit.newString, replaceAll: edit.replaceAll },
@@ -339,7 +326,7 @@ export function installSourceSessionAccess(target: SourceSessionAccess): SourceS
     // identity. A name answering to a different definition — a scope-registered shadow — is refused.
     const deployment = passthrough.get(execution.name)
     if (deployment !== undefined && deploymentOf(execution.name) === deployment) return undefined
-    return `a shared session may not use ${execution.name}`
+    return forkToolDenial(`a shared session may not use ${execution.name}`, 'FORK_TOOL_NOT_PERMITTED')
   })
   disposers.push(guard)
   return {
@@ -362,61 +349,17 @@ interface LiveAgent extends Agent {
   readonly session: Session
 }
 
-/** Path resolution and text writes as the filesystem capability exposes them. */
-export interface ForkEnforcementFs {
-  readonly resolve: (
-    path: string,
-    options?: { readonly cwd?: string; readonly signal?: AbortSignal },
-  ) => Promise<FsTarget>
-  readonly contains: (parent: FsTarget, child: FsTarget) => boolean
-  /**
-   * The canonical path a subprocess in this filesystem's world opens for a target.
-   *
-   * Delegating with this value hands the deployment's tool the path this host just checked instead of
-   * the model's own spelling.
-   */
-  readonly processPath: (target: FsTarget) => string
-  /**
-   * Write text to one resolved target under the Session's complete policy.
-   *
-   * `expected` carries the caller's intent — a version to replace, or a requirement that the file is
-   * absent — so the deployment's guarded-write semantics hold. `sandboxPolicy` is resolved after the
-   * Session's write-intent listeners settle; a sandboxing backend fences the write by it.
-   */
-  readonly writeText: (
-    target: FsTarget,
-    content: string,
-    expected?: FsWriteIntent,
-    signal?: AbortSignal,
-    sandboxPolicy?: SandboxExecutionPolicy,
-  ) => Promise<FsWriteOutcome>
-  /**
-   * Edit one resolved target literally under the Session's complete policy.
-   *
-   * `expected` carries the caller's edit intent — the version the caller observed — so the deployment's
-   * guarded-edit semantics hold. `sandboxPolicy` is resolved after the Session's edit-intent listeners
-   * settle; a sandboxing backend fences the edit by it.
-   */
-  readonly editText: (
-    target: FsTarget,
-    edit: FsEditRequest,
-    expected?: { readonly version: FsVersion },
-    signal?: AbortSignal,
-    sandboxPolicy?: SandboxExecutionPolicy,
-  ) => Promise<FsEditOutcome>
-}
-
-/** A refusal of a target outside the granted workspace; callers identify it by `code` alone. */
-type GrantedRootRefusal = Error & { readonly code: 'FS_SANDBOX_DENIED' }
-
 /**
- * Build the refusal of a target outside the granted workspace.
- * @param message - What was refused and why.
- * @returns An `Error` carrying the `FS_SANDBOX_DENIED` code.
+ * Path resolution and text writes as the filesystem capability (`ctx.fs`) declares them.
+ *
+ * `processPath` is the canonical path a subprocess in this filesystem's world opens for a target: delegating with
+ * it hands the deployment's tool the path this host just checked instead of the model's own spelling. `writeText`
+ * and `editText` run under the Session's complete policy: `expected` carries the caller's intent (the version it
+ * observed, or for a write a requirement that the file is absent) so the deployment's guarded-write and
+ * guarded-edit semantics hold, and `sandboxPolicy` is resolved after the Session's write-intent or edit-intent
+ * listeners settle, so a sandboxing backend fences the operation by it.
  */
-function grantedRootRefusal(message: string): GrantedRootRefusal {
-  return Object.assign(new Error(message), { code: 'FS_SANDBOX_DENIED' as const })
-}
+export type ForkEnforcementFs = Pick<FileSystem, 'resolve' | 'contains' | 'processPath' | 'writeText' | 'editText'>
 
 /**
  * Refuse a resolved target that the granted root does not contain.
@@ -424,19 +367,18 @@ function grantedRootRefusal(message: string): GrantedRootRefusal {
  * @param root - The granted workspace root.
  * @param candidate - The resolved target one call names.
  * @param operation - The operation named in the refusal.
- * @throws GrantedRootRefusal when the granted root does not contain `candidate`.
+ * @throws FsError `FS_SANDBOX_DENIED` when the granted root does not contain `candidate`.
  */
 function assertGranted(fs: ForkEnforcementFs, root: FsTarget, candidate: FsTarget, operation: 'read' | 'write'): void {
   if (fs.contains(root, candidate)) return
-  throw grantedRootRefusal(
+  throw new FsError(
     `cannot ${operation} "${candidate.displayPath}": it is not inside the workspace this session was granted`,
+    'FS_SANDBOX_DENIED',
   )
 }
 
-/** The tool registry's definition lookup, as the tool runtime exposes it. */
-export interface ForkToolRegistry {
-  readonly get: (name: string, scope?: object) => ToolDefinition | undefined
-}
+/** The tool registry's definition lookup, as the tool runtime (`ctx.tools`) declares it. */
+export type ForkToolRegistry = Pick<ToolsService, 'get'>
 
 /** Agent registry view: the child's live handle carries the scope and session it was composed with. */
 interface AgentLookup {
@@ -692,7 +634,7 @@ export function installForkEnforcement(
   const { childContext, childScope, fs, forks } = target
   const requireAuthorized = (tool: string): void => {
     if (!forks.enforcementInstalled(target.childSessionId) || target.authorized?.(tool) === false) {
-      throw new Error('this fork no longer holds permission for this tool')
+      throw new LiveshareForkDeniedError('this fork no longer holds permission for this tool', 'FORK_TOOL_NOT_PERMITTED')
     }
   }
   /**
@@ -736,7 +678,7 @@ export function installForkEnforcement(
     execute: ToolDefinition['execute'],
   ): (() => void) | undefined => {
     try {
-      const dispose = childContext.tools.register({ ...deployment, execute })
+      const dispose = childContext.tools.register(localReplacement(deployment, execute))
       vouchedNames.add(name)
       const release = (): void => {
         vouchedNames.delete(name)
@@ -775,7 +717,7 @@ export function installForkEnforcement(
       const input = isRecord(args) ? args : {}
       const call = profile.call(input)
       if (call === undefined) {
-        throw new Error(`a fork may only use ${profile.name} with the paths it declares`)
+        throw new ToolArgsError([`a fork may only use ${profile.name} with the paths it declares`])
       }
       // A pathless search reads the workspace default, so its replacement supplies the working directory
       // as the root it checks and hands to the tool.
@@ -784,7 +726,7 @@ export function installForkEnforcement(
       for (const path of named) {
         const candidate = await fs.resolve(path, { cwd: target.cwd, signal: exec.signal })
         if (!fs.contains(target.grantedRoot, candidate)) {
-          throw new Error('a fork may only read inside the workspace it was granted')
+          throw new FsError('a fork may only read inside the workspace it was granted', 'FS_SANDBOX_DENIED')
         }
         canonical.push(fs.processPath(candidate))
       }
@@ -819,13 +761,13 @@ export function installForkEnforcement(
       const requested = input.file_path
       const content = input.content
       if (typeof requested !== 'string' || requested === '' || typeof content !== 'string') {
-        throw new Error('a fork may only write a named file with text content')
+        throw new ToolArgsError(['a fork may only write a named file with text content'])
       }
       await target.refreshAuthorized?.()
       requireAuthorized(FORK_WRITE_TOOL)
       const candidate = await fs.resolve(requested, { cwd: target.cwd, signal: exec.signal })
       if (!fs.contains(target.grantedRoot, candidate)) {
-        throw new Error('a fork may only write inside the workspace it was granted')
+        throw new FsError('a fork may only write inside the workspace it was granted', 'FS_SANDBOX_DENIED')
       }
       const intent = await childContext.waterfall('fs/write-intent', candidate, exec, () => undefined)
       await target.refreshAuthorized?.()
@@ -861,13 +803,13 @@ export function installForkEnforcement(
     register(FORK_EDIT_TOOL, deployment, async (args, exec) => {
       const edit = sharedEditArguments(args)
       if (edit === undefined) {
-        throw new Error('a fork may only edit a named file by replacing non-empty text')
+        throw new ToolArgsError(['a fork may only edit a named file by replacing non-empty text'])
       }
       await target.refreshAuthorized?.()
       requireAuthorized(FORK_EDIT_TOOL)
       const candidate = await fs.resolve(edit.filePath, { cwd: target.cwd, signal: exec.signal })
       if (!fs.contains(target.grantedRoot, candidate)) {
-        throw new Error('a fork may only write inside the workspace it was granted')
+        throw new FsError('a fork may only write inside the workspace it was granted', 'FS_SANDBOX_DENIED')
       }
       // The edit intent comes from the same waterfall the shipped edit uses, so the deployment's
       // read-before-write rule keeps deciding here too.
@@ -980,4 +922,17 @@ export function installForkEnforcement(
     for (const dispose of [...installedDisposers].reverse()) dispose()
     disposeEnforcement()
   }
+}
+
+/**
+ * Copy a definition with a confined body. The body checks the source
+ * Session's grants and resolves paths through this host's filesystem, so the
+ * copy runs only on this host and declares no host mode.
+ * @param deployment - The definition being replaced.
+ * @param execute - The confined body.
+ * @returns The replacement definition.
+ */
+function localReplacement(deployment: ToolDefinition, execute: ToolDefinition['execute']): ToolDefinition {
+  const { host: _host, ...rest } = deployment
+  return { ...rest, execute }
 }

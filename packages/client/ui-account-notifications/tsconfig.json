@@ -9,6 +9,9 @@
   ],
   "references": [
     {
+      "path": "../config"
+    },
+    {
       "path": "../../../vendor/cordis"
     },
     {
@@ -27,13 +30,10 @@
       "path": "../ui-slots"
     },
     {
-      "path": "../ui-settings-account"
+      "path": "../ui-settings-account/tsconfig.client.json"
     },
     {
-      "path": "../../credentials/deepseek-account"
-    },
-    {
-      "path": "../../host/webserver"
+      "path": "../../account/deepseek-account"
     },
     {
       "path": "../ui-renderer"

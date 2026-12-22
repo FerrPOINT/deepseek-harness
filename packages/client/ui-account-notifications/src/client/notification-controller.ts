@@ -1,20 +1,7 @@
 /**
- * Lifecycle of account notifications: one foreground card in a stack, one read result in
- * force at a time, and independent display, action-click, and dismissal reports. Account activation
- * and Settings entry replace the polling cycle with an immediate read. Each read
- * settles before the next delay begins; the server owns unconsumed notifications.
- *
- * A displayed event is sent once the foreground card reports a presented frame: the card has
- * a position, the document is visible, and it painted one frame. The card measures
- * no cover, so a card painted under the open Settings overlay reports like any
- * other. Business-action clicks report without waiting or closing the card.
- * Explicit dismissal sends only a dismissed event.
- * Expiry and account cleanup do not report dismissal.
- *
- * One lifecycle covers one signed-in session. Login-progress updates retain the
- * card and active poll. Credential and connection changes end
- * that lifecycle before another begins. Signing out and unloading also clear
- * the cards; a later sign-in shows whatever the server offers.
+ * Serializes notification polls per signed-in account. A visible frame counts even under an overlay. Only
+ * explicit dismissal reports dismissal. Credential and connection changes end the current lifecycle.
+ * @see [Use this package](../../README.md#use-this-package)
  * @module @deepseek-ai/dsh-client-ui-account-notifications/src/client/notification-controller
  */
 import type {
@@ -26,8 +13,8 @@ export type AccountNotice = AccountNotification
 
 /** Collaborators and polling interval of one account notification lifecycle. */
 export interface NotificationControllerOptions {
-  /** Initial delay for each poll, retained until the server provides a new one. */
-  readonly pollIntervalMs: number
+  /** @returns the current initial delay in milliseconds; called whenever a poll schedules a read before any server-provided delay. */
+  readonly pollIntervalMs: () => number
   /** UI language in effect when the controller starts. */
   readonly locale: string
   /** Read the signed-in account's unconsumed notifications. @returns the batch, or null when no account is signed in. */
@@ -80,7 +67,8 @@ export interface NotificationController {
 
 /** One replaceable query cycle; an obsolete request cannot publish or schedule another read. */
 interface NotificationPoll {
-  intervalMs: number
+  /** Delay from the latest successful server response; absent until one arrives. */
+  intervalMs?: number
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -177,7 +165,7 @@ export function createNotificationController(options: NotificationControllerOpti
       if (requestedLocale !== locale) await refreshContent()
     }
     if (poll !== pollAtRead) return
-    pollAtRead.timer = setTimeout(() => { void runRead(pollAtRead) }, pollAtRead.intervalMs)
+    pollAtRead.timer = setTimeout(() => { void runRead(pollAtRead) }, pollAtRead.intervalMs ?? options.pollIntervalMs())
   }
 
   const stopPolling = (): void => {
@@ -186,7 +174,7 @@ export function createNotificationController(options: NotificationControllerOpti
   }
   const restartPolling = (): Promise<void> => {
     stopPolling()
-    poll = { intervalMs: options.pollIntervalMs }
+    poll = {}
     return runRead(poll)
   }
 

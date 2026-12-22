@@ -2,6 +2,7 @@
 
 exports[`sidebar shell snapshots > renders Windows caption controls in expanded and collapsed states > windows collapsed 1`] = `
 <div
+  data-plugin=""
   data-slot="sidebar"
   style="display: contents;"
 >
@@ -28,6 +29,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
           width="16"
         />
         <div
+          data-plugin=""
           data-slot="sidebar.toggle.badge"
           style="display: contents;"
         />
@@ -37,6 +39,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
       class="newSessionRow"
     >
       <div
+        data-plugin=""
         data-slot="sidebar.session.action"
         style="display: contents;"
       >
@@ -73,6 +76,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
           class="regionArea"
         >
           <div
+            data-plugin=""
             data-slot="sidebar.workspaces"
             style="display: contents;"
           />
@@ -90,6 +94,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
         class="footerActions"
       >
         <div
+          data-plugin=""
           data-slot="sidebar.footer.action"
           style="display: contents;"
         />
@@ -98,6 +103,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
         class="settingsArea"
       >
         <div
+          data-plugin=""
           data-slot="sidebar.settings"
           style="display: contents;"
         />
@@ -109,6 +115,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
 
 exports[`sidebar shell snapshots > renders Windows caption controls in expanded and collapsed states > windows expanded 1`] = `
 <div
+  data-plugin=""
   data-slot="sidebar"
   style="display: contents;"
 >
@@ -122,7 +129,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
     >
       <span
         class="root menuAnchor"
-        style="anchor-name: --dsh-menu-trigger-rk;"
+        style="anchor-name: --dsh-menu-trigger-_r_k_;"
       >
         <button
           aria-expanded="false"
@@ -136,6 +143,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
             class="mark"
           >
             <div
+              data-plugin=""
               data-slot="sidebar.brand.mark"
               style="display: contents;"
             >
@@ -198,6 +206,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
       class="newSessionRow"
     >
       <div
+        data-plugin=""
         data-slot="sidebar.session.action"
         style="display: contents;"
       >
@@ -240,6 +249,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
           class="regionArea"
         >
           <div
+            data-plugin=""
             data-slot="sidebar.workspaces"
             style="display: contents;"
           />
@@ -257,6 +267,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
         class="footerActions"
       >
         <div
+          data-plugin=""
           data-slot="sidebar.footer.action"
           style="display: contents;"
         />
@@ -265,6 +276,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
         class="settingsArea"
       >
         <div
+          data-plugin=""
           data-slot="sidebar.settings"
           style="display: contents;"
         />
@@ -276,6 +288,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
 
 exports[`sidebar shell snapshots > renders the collapsed rail after the crossfade settles, in place 1`] = `
 <div
+  data-plugin=""
   data-slot="sidebar"
   style="display: contents;"
 >
@@ -289,7 +302,7 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
     >
       <span
         class="root menuAnchor"
-        style="anchor-name: --dsh-menu-trigger-rc;"
+        style="anchor-name: --dsh-menu-trigger-_r_c_;"
       >
         <button
           aria-expanded="false"
@@ -303,6 +316,7 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
             class="mark"
           >
             <div
+              data-plugin=""
               data-slot="sidebar.brand.mark"
               style="display: contents;"
             >
@@ -365,6 +379,7 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
       class="newSessionRow"
     >
       <div
+        data-plugin=""
         data-slot="sidebar.session.action"
         style="display: contents;"
       >
@@ -407,6 +422,7 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
           class="regionArea"
         >
           <div
+            data-plugin=""
             data-slot="sidebar.workspaces"
             style="display: contents;"
           />
@@ -424,6 +440,7 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
         class="footerActions"
       >
         <div
+          data-plugin=""
           data-slot="sidebar.footer.action"
           style="display: contents;"
         />
@@ -432,6 +449,7 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
         class="settingsArea"
       >
         <div
+          data-plugin=""
           data-slot="sidebar.settings"
           style="display: contents;"
         />
@@ -441,8 +459,9 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
 </div>
 `;
 
-exports[`sidebar shell snapshots > renders the expanded column (instance selector, capsule, empty holes) 1`] = `
+exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsule, empty holes) 1`] = `
 <div
+  data-plugin=""
   data-slot="sidebar"
   style="display: contents;"
 >
@@ -456,7 +475,7 @@ exports[`sidebar shell snapshots > renders the expanded column (instance selecto
     >
       <span
         class="root menuAnchor"
-        style="anchor-name: --dsh-menu-trigger-r4;"
+        style="anchor-name: --dsh-menu-trigger-_r_4_;"
       >
         <button
           aria-expanded="false"
@@ -470,6 +489,7 @@ exports[`sidebar shell snapshots > renders the expanded column (instance selecto
             class="mark"
           >
             <div
+              data-plugin=""
               data-slot="sidebar.brand.mark"
               style="display: contents;"
             >
@@ -532,6 +552,7 @@ exports[`sidebar shell snapshots > renders the expanded column (instance selecto
       class="newSessionRow"
     >
       <div
+        data-plugin=""
         data-slot="sidebar.session.action"
         style="display: contents;"
       >
@@ -574,6 +595,7 @@ exports[`sidebar shell snapshots > renders the expanded column (instance selecto
           class="regionArea"
         >
           <div
+            data-plugin=""
             data-slot="sidebar.workspaces"
             style="display: contents;"
           />
@@ -591,6 +613,7 @@ exports[`sidebar shell snapshots > renders the expanded column (instance selecto
         class="footerActions"
       >
         <div
+          data-plugin=""
           data-slot="sidebar.footer.action"
           style="display: contents;"
         />
@@ -599,6 +622,7 @@ exports[`sidebar shell snapshots > renders the expanded column (instance selecto
         class="settingsArea"
       >
         <div
+          data-plugin=""
           data-slot="sidebar.settings"
           style="display: contents;"
         />
@@ -610,6 +634,7 @@ exports[`sidebar shell snapshots > renders the expanded column (instance selecto
 
 exports[`sidebar shell snapshots > renders the expanded column in the default locale (zh, no setLocale) 1`] = `
 <div
+  data-plugin=""
   data-slot="sidebar"
   style="display: contents;"
 >
@@ -623,7 +648,7 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
     >
       <span
         class="root menuAnchor"
-        style="anchor-name: --dsh-menu-trigger-r0;"
+        style="anchor-name: --dsh-menu-trigger-_r_0_;"
       >
         <button
           aria-expanded="false"
@@ -637,6 +662,7 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
             class="mark"
           >
             <div
+              data-plugin=""
               data-slot="sidebar.brand.mark"
               style="display: contents;"
             >
@@ -699,6 +725,7 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
       class="newSessionRow"
     >
       <div
+        data-plugin=""
         data-slot="sidebar.session.action"
         style="display: contents;"
       >
@@ -741,6 +768,7 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
           class="regionArea"
         >
           <div
+            data-plugin=""
             data-slot="sidebar.workspaces"
             style="display: contents;"
           />
@@ -758,6 +786,7 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
         class="footerActions"
       >
         <div
+          data-plugin=""
           data-slot="sidebar.footer.action"
           style="display: contents;"
         />
@@ -766,6 +795,7 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
         class="settingsArea"
       >
         <div
+          data-plugin=""
           data-slot="sidebar.settings"
           style="display: contents;"
         />

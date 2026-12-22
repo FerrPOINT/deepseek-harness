@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { allowAllAccess, bindSnapshotSelector, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, bindSnapshotSelector, contextMenuHook, makeTranslate, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ScheduleId, ScheduleCatalogEntry, ScheduleRecord } from '@deepseek-ai/dsh-schedule/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -14,12 +14,13 @@ import { createEditorStore } from '../src/client/editor-store.ts'
 import type { CatalogSnapshot } from '../src/client/catalog-source.ts'
 import { rruleFromDraft, timingFromRecord } from '../src/client/editor-timing.ts'
 import { createAtScheduleRecord, createDailyScheduleRecord, createRRuleScheduleRecord, createWeeklyScheduleRecord } from '../../../schedule/schedule/src/domain.ts'
-import { ScheduleId as createScheduleId } from '../../../schedule/schedule/src/domain.ts'
+import type { ScheduleId as createScheduleId } from '../../../schedule/schedule/src/types.ts'
 import { draftTarget, reapplyTaskDraft, taskDraft, taskDraftIssue, taskDraftPatch } from '../src/client/TaskEditorFields.tsx'
 import { formatAvailableAt, formatScheduleFrequency, orderScheduleRecords, zoneLabel, zoneName } from '../src/client/schedule-format.ts'
 import { en, zh, ja, es, fr, de, ru, pt } from '../src/client/task-manager-locales.ts'
 import { pinSystemZone } from './zone-fixture.ts'
 import css from '../src/client/TaskManagerPage.module.css'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 const targetSession = 'existing-session' as SessionId
 const task: ScheduleCatalogEntry = { kind: 'rrule',
@@ -66,7 +67,8 @@ function mount(rows: readonly ScheduleCatalogEntry[] = [task], overrides: Partia
     useSessionStatus: select => select(new Map()), useSessionRetainInfo: () => undefined,
     useResource: () => { throw new Error('Task editor loads no document resources') },
     useContextMenu: contextMenuHook(),
-    onNewTask: vi.fn(), onClearEnded: vi.fn(async () => {}),
+    ...responsiveHooks(), ...themeHooks(),
+    onNewTask: vi.fn(), onUseRecommendation: vi.fn(), onClearEnded: vi.fn(async () => {}),
     onCreateTask: vi.fn<TaskManagerPageProps['onCreateTask']>(async () => ({ created: task })),
     onDelete: vi.fn<TaskManagerPageProps['onDelete']>(async () => 'deleted'), onRetry: vi.fn(async () => {}), onOpenSession: vi.fn(),
     hostActions: hostActions(),
@@ -195,7 +197,13 @@ describe('Host task editor on the existing manager', () => {
   it.each([en, zh, ja, es, fr, de, ru, pt])('localizes empty field hints and lets an untouched form be discarded', (dictionary) => {
     const h = mount([], { t: makeTranslate(dictionary) })
     fireEvent.click(screen.getByRole('button', { name: dictionary['empty.action'] }))
-    const detail = screen.getByRole('complementary', { name: dictionary['host.manualCreate'] })
+    const detail = screen.getByRole('complementary', { name: dictionary['host.createTitle'] })
+    const title = within(detail).getByRole('heading', { level: 2 })
+    expect(title.textContent).toBe(dictionary['host.createTitle'])
+    // The title takes the detail views' place in the panel's top bar, beside the close control.
+    const bar = detail.querySelector(`.${css.detailTabsBar}.${css.createBar}`)
+    expect(bar?.contains(title)).toBe(true)
+    expect(bar?.contains(within(detail).getByRole('button', { name: dictionary['host.closeCreate'] }))).toBe(true)
     expect(within(detail).queryByRole('tabpanel')).toBeNull()
     for (const key of ['name', 'instruction'] as const) {
       const field = within(detail).getByRole<HTMLInputElement | HTMLTextAreaElement>('textbox', { name: dictionary[`detail.${key}`] })
@@ -206,7 +214,7 @@ describe('Host task editor on the existing manager', () => {
       expect(field.validationMessage).toBe('')
       expect(field.value).toBe('')
     }
-    const cancel = within(detail).getByRole('button', { name: dictionary['rule.cancel'] })
+    const cancel = within(detail).getByRole('button', { name: dictionary['host.cancelCreate'] })
     expect(cancel.hasAttribute('disabled')).toBe(false)
     fireEvent.click(cancel)
     expect(screen.queryByRole('complementary')).toBeNull()
@@ -278,7 +286,7 @@ describe('Host task editor on the existing manager', () => {
     const h = mount()
     const editor = openManual()
     fireEvent.change(within(editor).getByRole('textbox', { name: en['detail.name'] }), { target: { value: 'Discarded' } })
-    fireEvent.click(within(editor).getByRole('button', { name: en['rule.cancel'] }))
+    fireEvent.click(within(editor).getByRole('button', { name: en['host.cancelCreate'] }))
     expect(screen.queryByRole('complementary')).toBeNull()
     expect(within(openManual()).getByRole<HTMLInputElement>('textbox', { name: en['detail.name'] }).value).toBe('')
     expect(h.props.onCreateTask).not.toHaveBeenCalled()
@@ -395,8 +403,10 @@ describe('Host task editor on the existing manager', () => {
     mount([], { t: makeTranslate(dictionary), useWorkspaces: select => select(registered) })
     fireEvent.click(screen.getByRole('button', { name: dictionary['empty.action'] }))
     const modal = screen.getByRole('complementary')
-    expect(within(modal).getByRole('button', { name: new RegExp('^' + dictionary['host.target'] + ' ') }).textContent).toContain(dictionary['host.targetNewOnce'])
-    const project = within(modal).getByRole('button', { name: new RegExp('^' + dictionary['host.project'] + ' ') })
+    const location = within(modal).getByRole('region', { name: dictionary['host.location'] })
+    expect(within(location).getByRole('heading', { name: dictionary['host.location'] })).toBeDefined()
+    expect(within(location).getByRole('button', { name: new RegExp('^' + dictionary['host.target'] + ' ') }).textContent).toContain(dictionary['host.targetNewOnce'])
+    const project = within(location).getByRole('button', { name: new RegExp('^' + dictionary['host.project'] + ' ') })
     expect(project.textContent).toContain(dictionary['host.defaultProject'])
     fireEvent.click(project)
     // Each workspace states its directory, so the Default workspace title names a folder.
@@ -429,7 +439,7 @@ describe('Host task editor on the existing manager', () => {
     vi.setSystemTime('2026-10-14T08:07:30.000Z')
     await act(async () => { fireEvent.click(within(modal).getByRole('button', { name: en['host.create'] })) })
     const request = vi.mocked(h.props.onCreateTask).mock.calls[0]![0]
-    expect(createRRuleScheduleRecord(createScheduleId('saved-interval'), request.title, request.prompt, rruleOf(request.timing), Date.now()).scheduledAt).toBe(next)
+    expect(createRRuleScheduleRecord(brandString<createScheduleId>('saved-interval'), request.title, request.prompt, rruleOf(request.timing), Date.now()).scheduledAt).toBe(next)
   })
 
   it('preserves the linked conversation and recurrence when editing an existing task', async () => {
@@ -504,7 +514,7 @@ describe('Host task editor on the existing manager', () => {
     const request = vi.mocked(h.props.hostActions.edit).mock.calls[0]![0]
     if (request.action !== 'update') throw new Error('expected a timing update')
     expect(Object.keys(request.patch)).toEqual(['timing'])
-    expect(createRRuleScheduleRecord(createScheduleId('edited-interval'), task.title, task.prompt, rruleOf(request.patch.timing), Date.now()).scheduledAt)
+    expect(createRRuleScheduleRecord(brandString<createScheduleId>('edited-interval'), task.title, task.prompt, rruleOf(request.patch.timing), Date.now()).scheduledAt)
       .toBe('2026-10-14T08:12:00.000Z')
   })
 
@@ -1000,7 +1010,7 @@ describe('Host task editor on the existing manager', () => {
     fireEvent.keyDown(within(modal).getByRole('textbox', { name: en['detail.name'] }), { key: 'Escape' })
     expect(screen.getByRole('complementary')).toBe(modal)
     await act(async () => { pending.resolve({ created: task }); await pending.promise })
-    expect(screen.queryByRole('dialog', { name: en['host.manualCreate'] })).toBeNull()
+    expect(screen.queryByRole('complementary', { name: en['host.createTitle'] })).toBeNull()
     expect(within(screen.getByRole('complementary')).getByRole('heading', { name: task.title })).toBeDefined()
   })
 })
@@ -1154,14 +1164,16 @@ describe('rule editing', () => {
   ])('saves a weekday edit with a real first occurrence on the $zone spring transition', ({ zone, now, next }) => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(now))
     const { rrule: _rrule, kind: _kind, ...common } = task
-    const record: ScheduleCatalogEntry = { ...common, ...createWeeklyScheduleRecord(createScheduleId(task.id), task.prompt,
+    const record: ScheduleCatalogEntry = { ...common, ...createWeeklyScheduleRecord(brandString<createScheduleId>(task.id), task.prompt,
       { time: '02:30:00', time_zone: zone, weekdays: [5] }, Date.now(), task.title) }
     const draft = { ...taskDraft(record), weekdays: [1, 5] }
     const changes = taskDraftPatch(draft, record, true)
     expect(taskDraftIssue(draft, changes)).toBeUndefined()
     expect(changes.timing?.kind).toBe('rrule')
     if (changes.timing?.kind !== 'rrule') throw new Error('expected a guided rule')
-    expect(createRRuleScheduleRecord(createScheduleId(task.id), task.title, task.prompt, changes.timing.rrule, Date.now()).scheduledAt)
+    expect(createRRuleScheduleRecord(
+      brandString<createScheduleId>(task.id), task.title, task.prompt, changes.timing.rrule, Date.now(),
+    ).scheduledAt)
       .toBe(next)
   })
 
@@ -1173,14 +1185,16 @@ describe('rule editing', () => {
   ] as const)('keeps the current $frequency period when a clock falls in a gap', ({ frequency, interval, next }) => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-03-08T16:00:00.000Z'))
     const { rrule: _rrule, kind: _kind, ...common } = task
-    const record: ScheduleCatalogEntry = { ...common, ...createDailyScheduleRecord(createScheduleId(task.id), task.prompt,
+    const record: ScheduleCatalogEntry = { ...common, ...createDailyScheduleRecord(brandString<createScheduleId>(task.id), task.prompt,
       { time: '09:00:00', time_zone: 'America/New_York' }, Date.now(), task.title) }
     const draft = { ...taskDraft(record), frequency, interval, dailyTime: '02:30', start: '2026-03-09T02:30:00',
       weekdays: [1, 5], monthDay: 9 }
     const changes = taskDraftPatch(draft, record, true)
     expect(taskDraftIssue(draft, changes)).toBeUndefined()
     if (changes.timing?.kind !== 'rrule') throw new Error('expected a guided rule')
-    expect(createRRuleScheduleRecord(createScheduleId(task.id), task.title, task.prompt, changes.timing.rrule, Date.now()).scheduledAt)
+    expect(createRRuleScheduleRecord(
+      brandString<createScheduleId>(task.id), task.title, task.prompt, changes.timing.rrule, Date.now(),
+    ).scheduledAt)
       .toBe(next)
   })
 
@@ -1199,7 +1213,7 @@ describe('rule editing', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(now))
     const { rrule: _rrule, kind: _kind, ...common } = task
     const record: ScheduleCatalogEntry = { ...common,
-      ...createAtScheduleRecord(createScheduleId(task.id), task.prompt, at, Date.now(), task.title) }
+      ...createAtScheduleRecord(brandString<createScheduleId>(task.id), task.prompt, at, Date.now(), task.title) }
     const initial = taskDraft(record)
     expect(initial).toMatchObject({ frequency: 'once', timeZone: zone, start })
     expect(taskDraftPatch({ ...initial, title: 'Renamed' }, record)).toEqual({ title: 'Renamed' })
@@ -1207,7 +1221,9 @@ describe('rule editing', () => {
     const changes = taskDraftPatch(draft, record, true)
     if (changes.timing?.kind !== 'rrule') throw new Error('expected a guided rule')
     systemZone.mockRestore()
-    expect(createRRuleScheduleRecord(createScheduleId(task.id), task.title, task.prompt, changes.timing.rrule, Date.now()).scheduledAt)
+    expect(createRRuleScheduleRecord(
+      brandString<createScheduleId>(task.id), task.title, task.prompt, changes.timing.rrule, Date.now(),
+    ).scheduledAt)
       .toBe(next)
   })
 
@@ -1269,15 +1285,15 @@ describe('rule editing', () => {
     { timing: { kind: 'after', afterSeconds: 60 }, repeat: 'rule.once', control: 'timing.date', value: '2099/01/05' },
     { timing: { kind: 'at' }, repeat: 'rule.once', control: 'timing.date', value: '2099/01/05' },
     { timing: { kind: 'after', afterSeconds: 60, scheduledAt: '2099-01-05T09:00:00.125Z' },
-      repeat: 'rule.once', control: 'timing.time', value: '09:00:00' },
+      repeat: 'rule.once', control: 'timing.time', value: '09:00' },
     { timing: { kind: 'at', scheduledAt: '2099-01-05T09:00:00.125Z' },
-      repeat: 'rule.once', control: 'timing.time', value: '09:00:00' },
+      repeat: 'rule.once', control: 'timing.time', value: '09:00' },
     { timing: { kind: 'every', everySeconds: 300 }, repeat: 'rule.everyMinutes', control: 'host.interval', value: '5' },
     { timing: { kind: 'every', everySeconds: 7200 }, repeat: 'rule.everyHours', control: 'host.interval', value: '2' },
     { timing: { kind: 'every', everySeconds: 300, scheduledAt: '2099-01-05T09:00:00.125Z' },
       repeat: 'rule.everyMinutes', control: 'host.interval', value: '5' },
     { timing: { kind: 'daily', time: '09:35:00.000', timeZone: 'Asia/Tokyo' },
-      repeat: 'rule.daily', control: 'timing.time', value: '09:35:00' },
+      repeat: 'rule.daily', control: 'timing.time', value: '09:35' },
     { timing: { kind: 'weekly', time: '09:35:45.000', timeZone: 'Asia/Tokyo', weekdays: [1, 5] },
       repeat: 'rule.weekly', control: 'timing.time', value: '09:35:45' },
   ] satisfies { timing: Partial<ScheduleRecord>; repeat: keyof typeof en; control: keyof typeof en; value: string }[])(
@@ -1353,7 +1369,7 @@ describe('rule editing', () => {
     mount([{ ...common, kind: 'at', scheduledAt: '2099-01-06T09:35:45.000Z' }])
     const detail = openEdit()
     chooseRepeat(detail, en['rule.daily'])
-    expect(within(detail).getByRole('button', { name: en['timing.time'] }).textContent).toBe('09:35:00')
+    expect(within(detail).getByRole('button', { name: en['timing.time'] }).textContent).toBe('09:35')
     chooseRepeat(detail, en['host.frequency.monthly'])
     expect(within(detail).getByRole<HTMLInputElement>('spinbutton', { name: en['host.monthDay'] }).value).toBe('6')
     chooseRepeat(detail, en['rule.weekly'])
@@ -1615,6 +1631,38 @@ describe('time zone menu', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: zoneName('Europe/Bucharest', 'UTC', t) }))
     await save(detail)
     expectSavedRule(h, 'DTSTART;TZID=Europe/Bucharest:20990101T090000\nRRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE')
+  })
+
+  it("keeps the row's own zone when a search names several zones of the row or none alone", () => {
+    pinSystemZone('UTC')
+    vi.mocked(Intl.supportedValuesOf).mockReturnValue(['Europe/Athens', 'Europe/Bucharest'])
+    // The stored zone makes Bucharest the shared row's own zone, while Athens is the row's first zone.
+    mount([{ ...task, rrule: task.rrule.replace('TZID=UTC', 'TZID=Europe/Bucharest') }])
+    const detail = openEdit()
+    // `eur` names both zones; `athens bucharest` names neither zone with both terms.
+    for (const query of ['eur', 'athens bucharest']) {
+      openZones(detail)
+      searchZones(query)
+      fireEvent.click(screen.getByRole('menuitem', { name: zoneName('Europe/Bucharest', 'UTC', t) }))
+      expect((JSON.parse(localStorage.getItem(RECENT)!) as string[])[0]).toBe('Europe/Bucharest')
+    }
+  })
+
+  it('saves the zone a fuzzy or full-width search names inside a shared row', async () => {
+    pinSystemZone('UTC')
+    vi.mocked(Intl.supportedValuesOf).mockReturnValue(['Europe/Athens', 'Europe/Bucharest'])
+    expect(zoneName('Europe/Bucharest', 'UTC', t)).toContain('European')
+    // The last query's second term matches only the shared label, not a zone id.
+    for (const query of ['bchrst', 'ＢＵＣＨＡＲＥＳＴ', 'bucharest european']) {
+      const h = mount()
+      const detail = openEdit()
+      openZones(detail)
+      searchZones(query)
+      fireEvent.click(screen.getByRole('menuitem', { name: zoneName('Europe/Bucharest', 'UTC', t) }))
+      await save(detail)
+      expectSavedRule(h, 'DTSTART;TZID=Europe/Bucharest:20990101T090000\nRRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE')
+      cleanup()
+    }
   })
 
   it('offers the system zone alone without a separator and says when no zone matches', () => {

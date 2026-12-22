@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { LlmProviderUsage } from '@deepseek-ai/dsh-api-remotes/client'
-import { Button, IconRightUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button, IconRightUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import css from './OpenRouterSection.module.css'
 
 const REFRESH_INTERVAL_MS = 60_000
@@ -61,7 +61,7 @@ export function OpenRouterSection({ t, loadUsage }: OpenRouterSectionProps) {
           <h2 className={css.title}>{t('title')}</h2>
           <p className={css.intro}>{t('intro')}</p>
         </div>
-        <Button variant="outline" disabled={loading} onClick={() => { void refresh() }}>
+        <Button variant="outline" disabled={loading} onClick={refresh}>
           {loading ? t('refreshing') : t('refresh')}
         </Button>
       </header>
@@ -69,7 +69,7 @@ export function OpenRouterSection({ t, loadUsage }: OpenRouterSectionProps) {
       {usage === undefined && loading && <div className={css.status} role="status">{t('loading')}</div>}
       {usage === undefined && !loading && failed && <div className={css.statusError} role="alert">
         <span>{t('loadFailed')}</span>
-        <Button variant="outline" onClick={() => { void refresh() }}>{t('retry')}</Button>
+        <Button variant="outline" onClick={refresh}>{t('retry')}</Button>
       </div>}
       {usage === undefined && !loading && !failed && <div className={css.status} role="status">{t('unsupported')}</div>}
 

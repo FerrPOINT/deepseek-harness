@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { allowAllAccess, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, contextMenuHook, makeTranslate, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 import { InstanceSettingsSection } from '../src/client/InstanceSettingsSection.tsx'
 import type { InstanceSettingsSectionProps } from '../src/client/InstanceSettingsSection.tsx'
 import { en } from '../src/client/locales.ts'
@@ -27,6 +27,7 @@ function mount(instances = [{ name: 'Current DSH', url: 'https://current.example
     writeInstances,
     openInstance,
     t,
+    ...responsiveHooks(), ...themeHooks(),
     useResource,
     useContextMenu: contextMenuHook(),
     useSessions: unusedHook,

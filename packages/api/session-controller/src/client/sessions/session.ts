@@ -2,12 +2,13 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { InboxState, InboxTarget } from '@deepseek-ai/dsh-agent/types'
-import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
+import { base64ToBytes, randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
 import { SessionLogOffset, SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types'
+import { isDurableEntry, tailPageStart } from './buffered-pages.ts'
 import { SessionEventStream } from '../transport.ts'
 import type { SessionJournalChange } from '../transport.ts'
 import type {
@@ -87,11 +88,7 @@ export interface SessionOptions {
    * establish that a turn started or reached durable history.
    */
   onEngaged?(session: Session): void
-  /**
-   * Manager-owned projection value store to adopt (frames route through the
-   * manager and values outlive instantiation); omitted, the Session owns a
-   * private store (bare object-layer construction).
-   */
+  /** Supply the manager's store to retain values across Session replacement. Omit for a private store. */
   projections?: ProjectionValueStore
 }
 
@@ -164,17 +161,8 @@ export class Session implements SessionFace {
   private events: SessionEventStream | undefined
 
   /**
-   * Per-session projection value store (push model; see the session-projection
-   * subsystem page, docs/subsystems/session-projection.md): finished whole
-   * values computed on the Host, seeded by the tail page's
-   * projections block and updated by Session Controller control frames;
-   * Host-sequenced writes merge under higher-seq-wins and cached list blocks
-   * yield to them (projection-store.ts). Keys are read via `projections.faceOf(key)`
-   * (the useProjection resolution face); the conversation snapshot never
-   * carries projection values, and no client-side domain folding exists.
-   * Manager-owned when constructed through SessionManager (frames route and
-   * the store outlives instantiation, the title-snapshot precedent); a bare
-   * construction gets a private store.
+   * Host projections for this Session ID. Managed values survive replacement of the Session object.
+   * @see [Session projections](../../../../../../docs/subsystems/session-projection.md)
    */
   readonly projections: ProjectionValueStore
 
@@ -351,15 +339,13 @@ export class Session implements SessionFace {
    */
   async readAttachment(
     attachment: ImageAttachmentRef,
-  ): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array }>> {
+  ): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array<ArrayBuffer> }>> {
     const result = await this.remote.session.attachment({
       sessionId: this.sessionId,
       attachment,
     })
     if (!result.ok) return result
-    const binary = atob(result.value.data)
-    const data = Uint8Array.from(binary, char => char.charCodeAt(0))
-    return { ok: true, value: { attachment: result.value.attachment, data } }
+    return { ok: true, value: { attachment: result.value.attachment, data: base64ToBytes(result.value.data) } }
   }
 
   /** Apply one operation to a still-pending queue occurrence. */
@@ -584,11 +570,13 @@ export class Session implements SessionFace {
    *  reconnecting control stream and remains untouched. */
   async resync(): Promise<void> {
     if (this.openState === 'cold') return // never opened: no window to rebuild (doOpen flips to 'loading' synchronously, so cold implies no in-flight open)
-    this.openGeneration++
+    const generation = ++this.openGeneration
     this.clearOlderHistory()
     const events = this.events
     this.events = undefined
     await events?.dispose()
+    // A disconnect during teardown ends this rebuild; the Session stays cold.
+    if (generation !== this.openGeneration) return
     this.openPromise = null
     this.openState = 'cold'
     this.openError = null
@@ -665,9 +653,13 @@ export class Session implements SessionFace {
     this.notifier.markDirty()
   }
 
-  /** `api-session/removed` relay: flag the snapshot while retaining the resident instance. */
-  handleRemoved(): void {
-    this.removed = true
+  /**
+   * Set `SessionSnapshot.removed`; the resident instance is retained.
+   * @param removed - whether the Host Session list omits this Session.
+   */
+  handleRemoved(removed: boolean): void {
+    if (this.removed === removed) return
+    this.removed = removed
     this.notifier.markDirty()
   }
 
@@ -678,6 +670,49 @@ export class Session implements SessionFace {
   handleAgentError(message: string): void {
     this.lastAgentError = message
     this.notifier.markDirty()
+  }
+
+  /**
+   * Keep only the last page visible and buffer the older entries in the event stream, so paging back returns them
+   * without a request. Applies only to an open window longer than one page with no paging in progress.
+   */
+  bufferOlder(): void {
+    // A page that arrived but was not consumed joins the window first, so no remounted view finds it waiting.
+    this.consumeOlder()
+    const events = this.events
+    if (this.openState !== 'open' || events === undefined || this.olderRequest !== null || this.pendingHistory !== null) return
+    const { entries } = this.eventSource.getSnapshot()
+    const start = tailPageStart(entries, HISTORY_PAGE_OPTIONS.turnWindow)
+    const first = entries[start]
+    const older = entries.slice(0, start)
+    if (first === undefined || older.length === 0 || !older.every(isDurableEntry)) return
+    events.bufferOlder(older, first.event.seq, this.hasMore)
+    this.baseSeq = SessionLogOffset(first.event.seq)
+    this.hasMore = true
+    this.historyWasPartial = true
+    this.eventSource.replace(entries.slice(start), true)
+    this.notifier.markDirty()
+  }
+
+  /**
+   * Close the event connection and drop the window while keeping the Session object, including pending
+   * submission echoes; the next `open()` connects as the first open did.
+   * @returns when the Remote iterator has completed teardown.
+   */
+  async disconnect(): Promise<void> {
+    if (this.openState === 'cold') return
+    this.openGeneration++
+    this.clearOlderHistory()
+    const events = this.events
+    this.events = undefined
+    this.openPromise = null
+    this.openState = 'cold'
+    this.openError = null
+    this.baseSeq = SessionLogOffset(0)
+    this.hasMore = false
+    this.eventSource.replace([], false)
+    this.notifier.markDirty()
+    await events?.dispose()
   }
 
   /**
@@ -824,8 +859,8 @@ export class Session implements SessionFace {
       if (result.retireAttemptId !== undefined) this.eventSource.settleAssistant(result.retireAttemptId)
       if (changed || result.retireAttemptId !== undefined) this.notifier.markDirty()
     } else if (result?.type === 'transient') {
+      // A live chunk changes no SessionSnapshot field; the event feed alone publishes it.
       this.eventSource.append(result.entry)
-      this.notifier.markDirty()
     }
   }
 

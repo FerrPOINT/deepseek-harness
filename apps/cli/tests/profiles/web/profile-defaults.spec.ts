@@ -35,11 +35,8 @@ it('ships the current OpenRouter model, locale, and permission defaults without 
 
 it('ships coding providers and their runtime dependencies with the Web profile', () => {
   expect(rows.map(row => row.id)).toEqual(expect.arrayContaining([
-    'subagent-codex', 'lsp', 'lsp-stdio', 'tool-lsp',
+    'lsp', 'lsp-stdio', 'tool-lsp',
   ]))
-  expect(config('subagent-codex')).toMatchObject({
-    permissionMode: 'dangerously-bypass-approvals-and-sandbox',
-  })
   expect(config('lsp-stdio')).toHaveProperty('servers.typescript')
 
   const manifest = JSON.parse(readFileSync(fileURLToPath(new URL(
@@ -48,7 +45,6 @@ it('ships coding providers and their runtime dependencies with the Web profile',
   expect(manifest.dependencies).toMatchObject({
     '@deepseek-ai/dsh-lsp': 'workspace:*',
     '@deepseek-ai/dsh-lsp-stdio': 'workspace:*',
-    '@deepseek-ai/dsh-subagent-codex': 'workspace:*',
     '@deepseek-ai/dsh-tool-lsp': 'workspace:*',
     'typescript': '6.0.3',
     'typescript-language-server': '5.3.0',
