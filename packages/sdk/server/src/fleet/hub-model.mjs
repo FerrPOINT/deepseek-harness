@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join } from 'node:path'
 import { fleetResearchRun, fleetRunAdmission } from './task-scope.mjs'
 
 export const name = 'fleet-hub-model'
@@ -136,8 +137,12 @@ export function createHubModelTransport(descriptor, credential) {
 }
 
 export async function apply(ctx) {
-  const descriptor = JSON.parse(await readFile('/etc/dsh/fleet.json', 'utf8'))
-  const credential = JSON.parse(await readFile('/etc/dsh/hub-callback.json', 'utf8'))
+  const descriptorPath = process.env.DSH_FLEET_DESCRIPTOR
+  if (!descriptorPath || !isAbsolute(descriptorPath)) throw new Error('Missing Fleet model descriptor path')
+  const [descriptor, credential] = await Promise.all([
+    readFile(descriptorPath, 'utf8').then(JSON.parse),
+    readFile(join(dirname(descriptorPath), 'hub-callback.json'), 'utf8').then(JSON.parse),
+  ])
   const transport = createHubModelTransport(descriptor, credential)
   ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
     const prepared = next()

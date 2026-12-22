@@ -59,7 +59,7 @@ async function readRequest(request, limit = 2 * 1024 * 1024) {
   return { value, requestHash: createHash('sha256').update(body).digest('hex') }
 }
 
-function capability({ deploymentId, revision, workflowProof, workflowTools, workspaceCommand, researchPolicySha256, signedHubCallback }) {
+function capability({ deploymentId, revision, workflowProof, workflowTools, workspaceCommand, researchPolicySha256, signedHubCallback, discussion }) {
   return {
     object: 'dsh.api_server.capabilities',
     platform: 'dsh',
@@ -87,6 +87,7 @@ function capability({ deploymentId, revision, workflowProof, workflowTools, work
       ...(workspaceCommand ? { workspace_command: true } : {}),
       ...(researchPolicySha256 === undefined ? {} : { background_run_binding: true }),
       ...(signedHubCallback === true ? { signed_hub_callback: true } : {}),
+      ...(discussion === true ? { discussion_profile: true } : {}),
     },
     endpoints: workspaceCommand ? { ...endpoints, workspace_command: workspaceEndpoint } : endpoints,
   }
@@ -148,7 +149,7 @@ async function writeEvent(response, payload, seq, signal) {
 
 /** Maps the deployed DSH worker to Fleet's common authenticated run transport. */
 export function fleetHttpServer(config, peer, isReady) {
-  const { token, revision, deploymentId, provider, model } = config
+  const { token, revision, deploymentId, provider, model, discussion } = config
   if (typeof token !== 'string' || !/^[a-zA-Z0-9._-]{32,200}$/.test(token)
     || typeof deploymentId !== 'string' || !id.test(deploymentId)
     || typeof revision !== 'string' || !digest.test(revision)) {
@@ -220,6 +221,7 @@ export function fleetHttpServer(config, peer, isReady) {
       throw new HttpError(422, 'Invalid Fleet run scope')
     }
     check(researchRun === undefined || taskScope === undefined, 422, 'Conflicting Fleet run scopes')
+    check(!discussion || (taskScope === undefined && researchRun === undefined), 422, 'Discussion requires conversation input')
     const params = {
       key, input, sessionId, deploymentId, revision: requestedRevision, requestHash,
       ...(taskScope === undefined ? {} : { workflow_task: taskScope.workflow, tracker_task: taskScope.tracker }),

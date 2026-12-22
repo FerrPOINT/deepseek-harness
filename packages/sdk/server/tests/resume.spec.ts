@@ -81,6 +81,51 @@ it('admits a research session only on its configured DSH deployment', async () =
   expect(submitted[0]?.[1].sessionId).toBe(body.session_id)
 })
 
+it('advertises a discussion profile and admits only conversation input', async () => {
+  const sdk = await initialized(await storageRoot())
+  const token = 'fixture-discussion-bearer-'.padEnd(64, '0')
+  const revision = 'a'.repeat(64)
+  const deploymentId = '12345678-1234-4234-8234-123456789abc'
+  const run = '23456789-1234-4234-8234-123456789abc'
+  const request = vi.fn((method: string, params: Record<string, unknown>) => sdk.server.handleRequest(method, params))
+  const http = fleetHttpServer({ token, revision, deploymentId, discussion: true, provider: 'mock', model: 'mock' },
+    { request }, () => true)
+  http.listen(0, '127.0.0.1')
+  await once(http, 'listening')
+  cleanups.push(async () => { http.closeAllConnections(); http.close(); await once(http, 'close') })
+  const address = http.address()
+  if (address === null || typeof address === 'string') throw new Error('Missing test endpoint')
+  const base = `http://127.0.0.1:${address.port}`
+  const caps = await (await fetch(base + '/v1/capabilities', {
+    headers: { Authorization: 'Bearer ' + token },
+  })).json()
+  expect(caps.features).toMatchObject({ discussion_profile: true })
+  expect(caps.features.workflow_task_binding).toBeUndefined()
+  expect(caps.features.background_run_binding).toBeUndefined()
+  await expect(sdk.server.handleRequest('fleet/run/ready', {})).resolves.toMatchObject({ kind: 'ready', toolCount: 0 })
+
+  const submit = fleetPost(base, token, revision)
+  const body = { session_id: 'fleet:discussion', input: 'Explain the recorded task state.' }
+  const trackerTask = {
+    task_id: run, project_id: run, agent_id: deploymentId, assignment_id: run, execution_id: run,
+    machine_subject: run, tracker_instance_id: 'fixture', assignment_version: 1,
+  }
+  expect((await submit('/v1/runs', 'research', {
+    ...body, session_id: `fleet-background:${run}:${deploymentId}`,
+  })).status).toBe(422)
+  expect((await submit('/v1/runs/lookup', 'task', {
+    ...body, workflow_task: 'MARKET-3', tracker_task: trackerTask,
+  })).status).toBe(422)
+  expect(request).not.toHaveBeenCalled()
+  expect((await fleetPost(base, 'foreign-token', revision)('/v1/runs', 'conversation', body)).status).toBe(401)
+  const accepted = await submit('/v1/runs', 'conversation', body)
+  expect(accepted.status).toBe(202)
+  const { run_id: runId } = await accepted.json() as { run_id: string }
+  await sdk.server.wait({ sessionId: runId })
+  expect((await submit('/v1/runs/lookup', 'conversation', body)).status).toBe(200)
+  expect(sdk.adapter.requests).toHaveLength(1)
+})
+
 it('advertises and invokes the workspace command only for the authenticated deployment revision', async () => {
   const token = 'fixture-workspace-bearer-'.padEnd(64, '0')
   const revision = 'a'.repeat(64)

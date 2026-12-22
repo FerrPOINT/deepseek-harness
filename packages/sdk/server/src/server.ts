@@ -645,6 +645,7 @@ export class HarnessSdkJsonRpcServer {
         return {
           kind: 'ready',
           workflowTools: tools?.get('task_tracker') !== undefined && tools.get('project_workflow') !== undefined,
+          toolCount: tools?.definitions().length,
           researchTools: tools?.get('fleet_research') !== undefined,
           signedHubModel: this.ctx.get('fleetHubModel'),
         }

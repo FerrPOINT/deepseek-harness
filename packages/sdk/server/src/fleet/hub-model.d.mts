@@ -1,3 +1,5 @@
+import type { Context } from '@deepseek-ai/cordis'
+
 interface FleetHubDescriptor {
   deploymentId: string
   revision: string
@@ -28,3 +30,5 @@ export function createHubModelTransport(descriptor: FleetHubDescriptor, credenti
   matches(request: FleetHubRequest): boolean
   fetch(request: FleetHubRequest, agent: FleetHubAgent | undefined, boundary: FleetHubBoundary | undefined): typeof fetch
 }
+
+export function apply(ctx: Context): Promise<void>
