@@ -1,5 +1,9 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
 import { afterEach, expect, it, vi } from 'vitest'
-import { createHubModelTransport } from '../src/fleet/hub-model.mjs'
+import { apply, createHubModelTransport } from '../src/fleet/hub-model.mjs'
 import { apply as installResearchTool } from '../src/fleet/research-tool.mjs'
 
 const deploymentId = '00000000-0000-4000-8000-000000000001'
@@ -55,6 +59,27 @@ function sdkRequest(text = 'fixture', extra: Record<string, unknown> = {}) {
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
+})
+
+it('loads the signed callback from the same directory as the selected descriptor', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-fleet-model-'))
+  const profile = join(root, 'discussion')
+  const selected = join(profile, 'fleet.json')
+  const context = new Context()
+  try {
+    await mkdir(profile)
+    await writeFile(join(root, 'hub-callback.json'), JSON.stringify({ generation, token }))
+    await writeFile(selected, JSON.stringify(descriptor))
+    vi.stubEnv('DSH_FLEET_DESCRIPTOR', selected)
+    await expect(apply(context)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(context.get('fleetHubModel')).toBeUndefined()
+
+    await writeFile(join(profile, 'hub-callback.json'), JSON.stringify({ generation, token: 'fc_' + 'e'.repeat(64) }))
+    await apply(context)
+    expect(context.get('fleetHubModel')).toEqual({ provider: descriptor.provider, model: descriptor.model })
+  } finally {
+    await rm(root, { force: true, recursive: true })
+  }
 })
 
 it('uses Fleet immutable inference custody and returns a pi-compatible completion', async () => {
