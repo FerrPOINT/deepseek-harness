@@ -73,6 +73,7 @@ describe('composer stats pills', () => {
 
   const TIMED = sessionStats({
     turns: 1, steps: 1, llmMs: 3_800, ttftMs: 800, ttftSteps: 1, decodeMs: 3_000, decodeTokens: 60,
+    lastDecodeTps: 20,
   })
   const COUNTS = sessionStats({ turns: 1, steps: 1 })
 
@@ -181,7 +182,7 @@ describe('composer stats pills', () => {
     // No tool call in this session: the row is absent, not zeroed.
     expect(details.textContent).not.toContain('Tool time')
     expect(details.textContent).toContain('Avg time to first token (TTFT)0.8s')
-    expect(details.textContent).toContain('Tokens per second (TPS)20 tok/s')
+    expect(details.textContent).toContain('Average tokens per second (TPS)20 tok/s')
     // Token accounting lives on the usage pill's own dialog, not here.
     expect(dialog.textContent).not.toContain('Token usage')
   })
@@ -379,19 +380,19 @@ describe('composer stats pills', () => {
     expect(dialog.textContent).toContain('LLM time1m40s')
     expect(dialog.textContent).toContain('Tool time1m2s')
     expect(dialog.textContent).toContain('Avg time to first token (TTFT)0.8s')
-    expect(dialog.textContent).toContain('Tokens per second (TPS)20 tok/s')
+    expect(dialog.textContent).toContain('Average tokens per second (TPS)20 tok/s')
 
     const initial = dialog.textContent
     view.rerender(<StatsPills {...props({ sessionStats: { ...totals }, tokenUsage: USAGE })} />)
     expect(view.getByRole('dialog')).toBe(dialog)
     expect(dialog.textContent).toBe(initial)
 
-    const updated = { ...totals, steps: 201, decodeTokens: 90, toolMs: 65_000 }
+    const updated = { ...totals, steps: 201, decodeTokens: 90, lastDecodeTps: 45, toolMs: 65_000 }
     view.rerender(<StatsPills {...props({ sessionStats: updated, tokenUsage: USAGE })} />)
-    expect(view.getByRole('button', { name: '200 turns 201 steps · 30 tok/s' })).toBeTruthy()
+    expect(view.getByRole('button', { name: '200 turns 201 steps · 45 tok/s' })).toBeTruthy()
     expect(dialog.textContent).toContain('200 turns 201 steps')
     expect(dialog.textContent).toContain('Tool time1m5s')
-    expect(dialog.textContent).toContain('Tokens per second (TPS)30 tok/s')
+    expect(dialog.textContent).toContain('Average tokens per second (TPS)30 tok/s')
 
     view.rerender(<StatsPills {...props({ tokenUsage: USAGE })} />)
     expect(view.queryByRole('dialog')).toBeNull()

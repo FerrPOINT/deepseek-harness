@@ -59,6 +59,8 @@ function totals(overrides: Partial<SessionStatsProjection> = {}): SessionStatsPr
   return {
     turns: 0, steps: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0,
     ...overrides,
+    ...overrides.decodeMs && overrides.decodeTokens !== undefined
+      ? { lastDecodeTps: overrides.decodeTokens * 1_000 / overrides.decodeMs } : {},
   }
 }
 
@@ -214,6 +216,20 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
     }))
   })
 
+  it('keeps the latest measured response speed separately from session totals', () => {
+    const result = fold([
+      at(1_000, 'step/start', { turn: 1, step: 1 }),
+      messageAt(4_000, [{ time: 2_000, chunk: { type: 'text-delta', index: 0, text: 'a' } }],
+        { inputTokens: 10, outputTokens: 20 }),
+      at(4_100, 'step/end', { turn: 1, step: 1 }),
+      at(5_000, 'step/start', { turn: 1, step: 1 }),
+      messageAt(7_000, [{ time: 6_000, chunk: { type: 'text-delta', index: 0, text: 'b' } }],
+        { inputTokens: 10, outputTokens: 40 }),
+      at(7_100, 'step/end', { turn: 1, step: 1 }),
+    ])
+    expect(result).toMatchObject({ decodeMs: 3_000, decodeTokens: 60, lastDecodeTps: 40 })
+  })
+
   it('keeps the first attempt token boundary across an in-step retry', () => {
     expect(fold([
       at(1_000, 'step/start', { turn: 1, step: 1 }),
@@ -234,9 +250,9 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
     ])).toEqual(totals({ turns: 1, steps: 1, llmMs: 4_000, ttftMs: 200, ttftSteps: 1 }))
   })
 
-  it('resumes a version 1 checkpoint between attempts with the same totals as full replay', () => {
+  it('resumes a checkpoint between attempts with the same totals as full replay', () => {
     const unit = sessionStatsProjectionDefinition
-    expect(unit.stateVersion).toBe(1)
+    expect(unit.stateVersion).toBe(2)
     const checkpoint = unit.stateSchema.parse({
       ...totals(),
       lastTurn: null,

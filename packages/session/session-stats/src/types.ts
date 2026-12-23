@@ -36,6 +36,8 @@ export interface SessionStatsProjection {
   decodeMs: number
   /** Summed provider output tokens over the same decode-timed steps. */
   decodeTokens: number
+  /** Decode tokens per second of the latest completed, timed response, when available. */
+  lastDecodeTps?: number | undefined
 }
 
 declare module '@deepseek-ai/dsh-session-projection/types' {

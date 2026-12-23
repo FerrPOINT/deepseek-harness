@@ -34,6 +34,8 @@ interface SessionStatsTotals {
   decodeMs: number
   /** Summed provider output tokens over the same steps. */
   decodeTokens: number
+  /** Latest completed response's decode throughput, when measured. */
+  lastDecodeTps?: number | undefined
 }
 
 /**
@@ -60,6 +62,7 @@ const sessionStatsSchema = z.object({
   ttftSteps: z.number().int().nonnegative(),
   decodeMs: z.number().nonnegative(),
   decodeTokens: z.number().nonnegative(),
+  lastDecodeTps: z.number().nonnegative().optional(),
 }).strict()
 
 /**
@@ -93,7 +96,7 @@ function usageOutputTokens(usage: unknown): number | null {
 /** The `sessionStats` unit registered on `ctx.sessionProjections` (exported for the unit spec). */
 export const sessionStatsProjectionDefinition = {
   key: 'sessionStats',
-  stateVersion: 1,
+  stateVersion: 2,
   stateSchema: sessionStatsStateSchema,
   init: () => ({
     turns: 0,
@@ -139,8 +142,10 @@ export const sessionStatsProjectionDefinition = {
           next.ttftSteps += 1
           const outputTokens = usageOutputTokens(event.data.usage)
           if (outputTokens !== null) {
-            next.decodeMs += Math.max(0, event.time - firstToken)
+            const decodeMs = Math.max(0, event.time - firstToken)
+            next.decodeMs += decodeMs
             next.decodeTokens += outputTokens
+            if (decodeMs > 0) next.lastDecodeTps = outputTokens * 1_000 / decodeMs
           }
         }
         return next
@@ -188,6 +193,7 @@ export const sessionStatsProjectionDefinition = {
       ttftSteps: state.ttftSteps,
       decodeMs: state.decodeMs,
       decodeTokens: state.decodeTokens,
+      ...state.lastDecodeTps === undefined ? {} : { lastDecodeTps: state.lastDecodeTps },
     }),
     summary: false,
   },

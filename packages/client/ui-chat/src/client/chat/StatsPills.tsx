@@ -173,7 +173,9 @@ export const ActivityPill = memo(function ActivityPill({ useProjection, usePerfo
   const mode = usePerformanceUsage(value => value)
   const stats = useProjection('sessionStats')
   if (stats === undefined || stats.steps === 0) return null
-  const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null
+  const speed = stats.lastDecodeTps === undefined ? null : t('message.tokensPerSecond', {
+    tps: formatTokensPerSecond(stats.lastDecodeTps),
+  })
   const icon = <IconGaugeOutlineRegular />
   if (mode === 'compact') {
     if (speed === null) return null
@@ -207,7 +209,7 @@ export const ActivityPill = memo(function ActivityPill({ useProjection, usePerfo
         {speed !== null && (
           <>
             <dt>{t('stats.dialog.speed')}</dt>
-            <dd>{speed}</dd>
+            <dd>{stats.decodeMs > 0 ? decodeSpeed(stats, t) : speed}</dd>
           </>
         )}
       </dl>
