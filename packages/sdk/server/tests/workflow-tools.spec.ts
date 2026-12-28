@@ -83,10 +83,36 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     },
   })
 
+  const report = {
+    source: { request: 'Проверить «результат»', decisions: [{ subject: 'criteria', value: [true, null, 2] }] },
+    result: { artifacts: [{ name: 'design', content: { text: 'Кавычки "и" перенос\nстроки' } }, { name: 'receipt', content: 'fixture' }], assumptions: ['fixture assumption'] },
+    unresolved: [],
+  }
+  const wrongNesting = { source: report.source, result: { artifacts: report.result.artifacts }, assumptions: [], unresolved: [] }
+  await expect(workflow.tool.execute({ report: wrongNesting, operation_key: 'bad1', expected_version: 1 }, run(true)))
+    .rejects.toThrow(/result\.assumptions/)
+  const arrayArtifact = { ...report, result: { ...report.result, artifacts: [{ name: 'list', content: [] }] } }
+  await expect(workflow.tool.execute({ report: arrayArtifact, operation_key: 'bad2', expected_version: 1 }, run(true)))
+    .rejects.toThrow(/content/)
+  const missingUnresolved = { source: report.source, result: report.result }
+  await expect(workflow.tool.execute({ report: missingUnresolved, operation_key: 'bad3', expected_version: 1 }, run(true)))
+    .rejects.toThrow(/unresolved/)
+  expect(spawn).toHaveBeenCalledTimes(2)
+  expect(workflow.tool.parameters).toMatchObject({ properties: { report: {
+    required: ['source', 'result', 'unresolved'],
+    additionalProperties: false,
+    properties: { result: { required: ['artifacts', 'assumptions'], properties: {
+      artifacts: { items: { required: ['name', 'content'], properties: { content: { oneOf: [
+        { type: 'string' }, { type: 'object', additionalProperties: true },
+      ] } } } },
+      assumptions: { type: 'array', items: { type: 'string' } },
+    } } },
+  } } })
+
   text.mockReturnValueOnce({ text: JSON.stringify({
     assignment: { ...scope.tracker, version: 8 },
   }), lossy: false })
-  await expect(workflow.tool.execute({ report: {}, operation_key: 'step', expected_version: 1 }, run(true)))
+  await expect(workflow.tool.execute({ report, operation_key: 'step', expected_version: 1 }, run(true)))
     .rejects.toThrow('Tracker assignment changed')
   expect(spawn).toHaveBeenCalledTimes(3)
   text.mockReturnValueOnce({ text: workflowToken, lossy: false })
@@ -106,11 +132,6 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const sourceRepo = { id: sourceId, namespace, public_name: 'fixture/repository' }
   const sourceCommit = 'a'.repeat(40)
   const response = (value: object) => ({ text: JSON.stringify(value), lossy: false })
-  const report = {
-    source: { request: 'Проверить «результат»', decisions: [] },
-    result: { artifacts: [{ name: 'design', content: { text: 'Кавычки "и" перенос\nстроки' } }], assumptions: [] },
-    unresolved: [],
-  }
   text.mockReturnValueOnce(response(current))
   await workflow.tool.execute({ report, operation_key: 'step-2', expected_version: 2 }, run(true))
   const workflowWrite = spawn.mock.lastCall as unknown as typeof start
