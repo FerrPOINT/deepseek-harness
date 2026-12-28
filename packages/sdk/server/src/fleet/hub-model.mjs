@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fleetResearchRun, fleetRunAdmission } from './task-scope.mjs'
 
 export const name = 'fleet-hub-model'
@@ -99,7 +99,7 @@ export function createHubModelTransport(descriptor, credential) {
   const matches = request => request.baseURL === modelEndpoint && request.provider === provider && request.model === model
   return {
     matches,
-    fetch(request, agent, boundary) {
+    fetch(request, agent, boundary, progress) {
       if (!matches(request)) throw new Error('Invalid Fleet model route')
       const session = agent?.session
       const admission = session && fleetRunAdmission(session.ownEvents())
@@ -119,39 +119,70 @@ export function createHubModelTransport(descriptor, credential) {
           throw new Error('Unsupported Fleet model request')
         }
         const invocation = fleetInvocation(await sdkRequest.json(), model)
-        const response = await globalThis.fetch(endpoint, {
-          method: 'POST',
-          redirect: 'error',
-          signal: sdkRequest.signal,
-          headers: { 'Content-Type': 'application/json', 'X-Fleet-Hub-Callback': token },
-          body: JSON.stringify({ request_id: requestId(identity, invocation), native_run_id: nativeRun, invocation }),
-        })
-        if (!response.ok) {
-          await response.body?.cancel()
-          return Response.json({ error: { message: 'Fleet model call failed' } }, { status: response.status })
+        const id = requestId(identity, invocation)
+        const body = JSON.stringify({ request_id: id, native_run_id: nativeRun, invocation })
+        const lookup = `${endpoint}/${id}?native_run_id=${encodeURIComponent(nativeRun)}`
+        let method = 'POST'
+        let admitted = false
+        while (true) {
+          // Bound each HTTP exchange, not the model execution. After an interrupted
+          // exchange the same immutable request is read through Fleet custody.
+          const exchange = AbortSignal.timeout(30_000)
+          const signal = AbortSignal.any([sdkRequest.signal, exchange])
+          let response
+          try {
+            response = await globalThis.fetch(method === 'POST' ? endpoint : lookup, {
+              method, redirect: 'error', signal,
+              headers: { 'X-Fleet-Hub-Callback': token, ...(method === 'POST' && { 'Content-Type': 'application/json' }) },
+              ...(method === 'POST' && { body }),
+            })
+            if (response.ok) return completionStream(await response.json())
+          } catch (error) {
+            sdkRequest.signal.throwIfAborted()
+            if (!exchange.aborted && !(error instanceof TypeError)) throw error
+            method = 'GET'
+            await delay(500, undefined, { signal: sdkRequest.signal })
+            continue
+          }
+          const error = (await response.json().catch(() => null))?.error
+          const code = error?.request_id === id ? error.code : undefined
+          if (response.status === 409 && code === 'request_in_progress') {
+            // Fleet confirmed that the exact original call is alive. This is
+            // transport progress even while the provider has produced no chunk.
+            admitted = true
+            progress()
+            method = 'GET'
+          } else if (response.status >= 500 && response.headers.get('x-aihub-result') !== 'original') {
+            // Fleet or the network is temporarily unavailable; only read the original.
+            method = 'GET'
+          } else if (method === 'GET' && !admitted && response.status === 404 && code === 'not_found') {
+            // Explicit absence permits resubmission of the same request ID/body.
+            method = 'POST'
+          } else {
+            const message = code === 'request_unknown'
+              ? 'Fleet model call result unknown; original request requires reconciliation'
+              : 'Fleet model call failed'
+            return Response.json({ error: { message } }, { status: response.status })
+          }
+          await delay(500, undefined, { signal: sdkRequest.signal })
         }
-        return completionStream(await response.json())
       }
     },
   }
 }
 
 export async function apply(ctx) {
-  const descriptorPath = process.env.DSH_FLEET_DESCRIPTOR
-  if (!descriptorPath || !isAbsolute(descriptorPath)) throw new Error('Missing Fleet model descriptor path')
-  const [descriptor, credential] = await Promise.all([
-    readFile(descriptorPath, 'utf8').then(JSON.parse),
-    readFile(join(dirname(descriptorPath), 'hub-callback.json'), 'utf8').then(JSON.parse),
-  ])
+  const descriptor = JSON.parse(await readFile('/etc/dsh/fleet.json', 'utf8'))
+  const credential = JSON.parse(await readFile('/etc/dsh/hub-callback.json', 'utf8'))
   const transport = createHubModelTransport(descriptor, credential)
   ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
     const prepared = next()
     if (transport.matches(request)) prepared.set('authorization', 'Bearer INVALID-NONSECRET-FLEET-HUB')
     return prepared
   })
-  ctx.on('llm-pi-ai/request-fetch', request => {
+  ctx.on('llm-pi-ai/request-fetch', (request, progress) => {
     const agent = ctx.agents.currentInitiator()
-    return transport.fetch(request, agent, agent && ctx.agents.turnBoundaryOf(agent.session))
+    return transport.fetch(request, agent, agent && ctx.agents.turnBoundaryOf(agent.session), progress)
   })
   ctx.provide('fleetHubModel', { provider: descriptor.provider, model: descriptor.model })
 }
