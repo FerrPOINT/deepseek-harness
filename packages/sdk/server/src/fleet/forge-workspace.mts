@@ -8,10 +8,10 @@ import type { FleetTaskScope } from './task-scope.mjs'
 export type CommandResult = { exit_code: number; output: string }
 type Execute = (argv: string[], env: SubprocessSpawnSpec['env'], input: string | undefined, signal: AbortSignal) =>
 Promise<CommandResult>
-type ForgeAction = 'workspace' | 'profiles' | 'remote_head' | 'push' | 'prepare' | 'check' | 'operation' | 'publication'
+type ForgeAction = 'workspace' | 'profiles' | 'remote_head' | 'push' | 'prepare' | 'check' | 'operation' | 'wait' | 'publication'
   | 'pull_requests' | 'create_pr'
 export const forgeActions: readonly ForgeAction[] = [
-  'workspace', 'profiles', 'remote_head', 'push', 'prepare', 'check', 'operation', 'publication', 'pull_requests', 'create_pr',
+  'workspace', 'profiles', 'remote_head', 'push', 'prepare', 'check', 'operation', 'wait', 'publication', 'pull_requests', 'create_pr',
 ]
 export type ForgeArgs = {
   action: ForgeAction
@@ -106,6 +106,14 @@ function list(value: unknown): Record<string, unknown>[] {
   return value.map(record)
 }
 
+function operationSourceCommit(operation: Record<string, unknown>, card: Record<string, unknown>) {
+  const request = record(operation.request)
+  const source = request.action === 'prepare'
+    ? list(request.sources).find(item => item.repository_id === card.repository_id)?.commit
+    : request.source_commit
+  return string(source, sha, 'Forge operation has no assigned source commit')
+}
+
 /** Read a bounded log page from a failed prepare or check of the admitted session. */
 async function readFailedOperation(
   args: ForgeArgs, operation: Record<string, unknown>, card: Record<string, unknown>,
@@ -117,10 +125,7 @@ async function readFailedOperation(
     || !(Date.parse(String(operation.created_at)) >= Date.parse(String(session.started_at)))) {
     throw new Error('Use a failed prepare or check from the current Developer session')
   }
-  const source = request.action === 'prepare'
-    ? list(request.sources).find(item => item.repository_id === card.repository_id)?.commit
-    : request.source_commit
-  const commit = string(source, sha, 'Forge operation has no assigned source commit')
+  const commit = operationSourceCommit(operation, card)
   const pipelineId = string(operation.pipeline_id, uuid, 'Failed Forge operation has no pipeline')
   const detail = await cli(['pipeline', 'show', '--id', pipelineId])
   if (detail.exit_code !== 0) return detail
@@ -281,16 +286,31 @@ export async function executeForgeWorkspace(
     cli(['dev-workspace', action, '--workspace', workspace, ...options])
   if (args.action === 'workspace') return response
 
-  if (args.action === 'operation' || args.action === 'publication') {
+  if (args.action === 'operation' || args.action === 'wait' || args.action === 'publication') {
     const id = string(args.operation_id, uuid, 'Use the original Forge operation UUID')
-    const operation = await workspaceCli('operation', ['--operation-id', id])
+    let operation = await workspaceCli('operation', ['--operation-id', id])
     if (operation.exit_code !== 0) return operation
-    const observed = record(JSON.parse(operation.output))
-    if (args.action === 'operation') {
-      const current = observed.actor_id === session.actor_id
-        && Date.parse(String(observed.created_at)) >= Date.parse(String(session.started_at))
-      if (current && observed.state === 'failed' && observed.pipeline_id != null
-        && ['check', 'prepare'].includes(String(record(observed.request).action))) {
+    let observed = record(JSON.parse(operation.output))
+    const current = (value: Record<string, unknown>) =>
+      value.id === id && value.workspace_id === workspace && value.actor_id === session.actor_id
+      && Date.parse(String(value.created_at)) >= Date.parse(String(session.started_at))
+      && ['check', 'prepare'].includes(String(record(value.request).action))
+    if (args.action === 'wait') {
+      if (args.job_id !== undefined || args.before !== undefined || !current(observed)) {
+        throw new Error('Wait requires a prepare or check from the current Developer session; use operation for log paging')
+      }
+      const sourceCommit = operationSourceCommit(observed, card)
+      if (!['succeeded', 'failed', 'unknown'].includes(String(observed.state))) {
+        operation = await workspaceCli('wait', ['--operation-id', id, '--timeout-seconds', '90'])
+        if (operation.exit_code !== 0) return operation
+        observed = record(JSON.parse(operation.output))
+        if (!current(observed) || operationSourceCommit(observed, card) !== sourceCommit) {
+          throw new Error('Forge returned another operation after waiting')
+        }
+      }
+    }
+    if (args.action !== 'publication') {
+      if (current(observed) && observed.state === 'failed' && observed.pipeline_id != null) {
         return readFailedOperation(args, observed, card, session, cli)
       }
       if (args.job_id !== undefined || args.before !== undefined) throw new Error('Log paging requires a failed prepare or check from the current Developer session')
