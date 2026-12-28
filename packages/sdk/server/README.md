@@ -88,7 +88,7 @@ The managed Fleet transport submits one run with `fleet/run/submit` and recovers
 
 The server acknowledges acceptance after the Session's native inbox event passes the durability checkpoint. Reads observe that event, including after the input is claimed or this SDK process restarts. Replays of a stored receipt send no new input and do not reopen the Session. Fleet-managed Session IDs use the reserved `fleet-run-` prefix.
 
-An admitted run's `project_workflow` tool accepts a report object with `source`, `result`, and `unresolved` fields. The tool serializes it before passing it to the configured Workflow CLI. Omit the report to read the current phase. Pass only the original `operation_key` to read that report's receipt.
+An admitted run's `project_workflow` tool uses explicit actions: `context` reads the current phase; `receipt` reads the original `operation_key`; `report` submits the exact phase version, operation key and a report object with five required sibling fields: `request`, `decisions`, `assumptions`, `unresolved`, and `artifacts`. The tool constructs and serializes the canonical PhaseReport for the configured Workflow CLI.
 
 For Forge tools, the Tracker source binding identifies the workspace and repository for the current assignment. The Forge workspace supplies the Tracker namespace ID used to create or read linked pull requests. Developer and DevOps operations verify the active Forge session against the assignment and its saved Tracker source.
 

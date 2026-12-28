@@ -88,35 +88,50 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     result: { artifacts: [{ name: 'design', content: { text: 'Кавычки "и" перенос\nстроки' } }, { name: 'receipt', content: 'fixture' }], assumptions: ['fixture assumption'] },
     unresolved: [],
   }
-  const wrongNesting = { source: report.source, result: { artifacts: report.result.artifacts }, assumptions: [], unresolved: [] }
-  await expect(workflow.tool.execute({ report: wrongNesting, operation_key: 'bad1', expected_version: 1 }, run(true)))
-    .rejects.toThrow(/result\.assumptions/)
-  const arrayArtifact = { ...report, result: { ...report.result, artifacts: [{ name: 'list', content: [] }] } }
-  await expect(workflow.tool.execute({ report: arrayArtifact, operation_key: 'bad2', expected_version: 1 }, run(true)))
+  const reportInput = { ...report.source, ...report.result, unresolved: report.unresolved }
+  const misplaced = { ...reportInput, artifacts: [{ name: 'design', content: 'fixture', assumptions: [] }] }
+  await expect(workflow.tool.execute({ action: 'report', report: misplaced, operation_key: 'bad1', expected_version: 1 }, run(true)))
+    .rejects.toThrow(/artifacts/)
+  const arrayArtifact = { ...reportInput, artifacts: [{ name: 'list', content: [] }] }
+  await expect(workflow.tool.execute({ action: 'report', report: arrayArtifact, operation_key: 'bad2', expected_version: 1 }, run(true)))
     .rejects.toThrow(/content/)
-  const missingUnresolved = { source: report.source, result: report.result }
-  await expect(workflow.tool.execute({ report: missingUnresolved, operation_key: 'bad3', expected_version: 1 }, run(true)))
+  const missingUnresolved = { ...report.source, ...report.result }
+  await expect(workflow.tool.execute({ action: 'report', report: missingUnresolved, operation_key: 'bad3', expected_version: 1 }, run(true)))
     .rejects.toThrow(/unresolved/)
+  await expect(workflow.tool.execute({ action: 'report', report, operation_key: 'old', expected_version: 1 }, run(true)))
+    .rejects.toThrow(/report/)
+  await expect(workflow.tool.execute({}, run(true)))
+    .rejects.toThrow(/action/)
+  await expect(workflow.tool.execute({ action: 'context', report: reportInput }, run(true)))
+    .rejects.toThrow('Report fields require action=report')
+  await expect(workflow.tool.execute({ action: 'context', operation_key: 'bad' }, run(true)))
+    .rejects.toThrow('Read an operation key using action=receipt')
+  await expect(workflow.tool.execute({ action: 'receipt' }, run(true)))
+    .rejects.toThrow('Receipt requires the original operation key')
+  await expect(workflow.tool.execute({ action: 'report', operation_key: 'bad', expected_version: 1 }, run(true)))
+    .rejects.toThrow('Workflow reports require the report')
+  await expect(workflow.tool.execute({ action: 'report', report: reportInput, operation_key: 'bad', expected_version: 1, requirements_revision: 1 }, run(true)))
+    .rejects.toThrow('Owner confirmation requires the saved requirements revision and hash')
   expect(spawn).toHaveBeenCalledTimes(2)
-  expect(workflow.tool.parameters).toMatchObject({ properties: { report: {
-    required: ['source', 'result', 'unresolved'],
+  expect(workflow.tool.parameters).toMatchObject({ required: expect.arrayContaining(['action']), properties: { report: {
+    required: ['request', 'decisions', 'assumptions', 'unresolved', 'artifacts'],
     additionalProperties: false,
-    properties: { result: { required: ['artifacts', 'assumptions'], properties: {
+    properties: {
       artifacts: { items: { required: ['name', 'content'], properties: { content: { oneOf: [
         { type: 'string' }, { type: 'object', additionalProperties: true },
       ] } } } },
       assumptions: { type: 'array', items: { type: 'string' } },
-    } } },
+    },
   } } })
 
   text.mockReturnValueOnce({ text: JSON.stringify({
     assignment: { ...scope.tracker, version: 8 },
   }), lossy: false })
-  await expect(workflow.tool.execute({ report, operation_key: 'step', expected_version: 1 }, run(true)))
+  await expect(workflow.tool.execute({ action: 'report', report: reportInput, operation_key: 'step', expected_version: 1 }, run(true)))
     .rejects.toThrow('Tracker assignment changed')
   expect(spawn).toHaveBeenCalledTimes(3)
   text.mockReturnValueOnce({ text: workflowToken, lossy: false })
-  await expect(workflow.tool.execute({}, run(true))).resolves.toEqual({ exit_code: 0, output: '[credential]' })
+  await expect(workflow.tool.execute({ action: 'context' }, run(true))).resolves.toEqual({ exit_code: 0, output: '[credential]' })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/project-workflow', '--json', 'step', '--task=MARKET-3'],
     env: { PROJECT_WORKFLOW_API_TOKEN: workflowToken, PROJECT_WORKFLOW_MODE: 'platform' },
@@ -149,12 +164,20 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
       execution_id: restarted.tracker.execution_id, assignment_version: 8 },
   })
   text.mockReturnValueOnce(response(current))
-  await workflow.tool.execute({ report, operation_key: 'step-2', expected_version: 2 }, run(true))
+  await workflow.tool.execute({ action: 'report', report: reportInput, operation_key: 'step-2', expected_version: 2 }, run(true))
   const workflowWrite = spawn.mock.lastCall as unknown as typeof start
   expect(workflowWrite[0].argv).toEqual(['/usr/local/bin/project-workflow', '--json', 'step',
     '--task=MARKET-3', '--report', '-', '--operation-key=step-2', '--expected-version=2'])
   expect(JSON.parse(workflowWrite[0].stdio.stdin.data)).toEqual(report)
-  await workflow.tool.execute({ operation_key: 'step-2' }, run(true))
+  text.mockReturnValueOnce(response(current))
+  await workflow.tool.execute({ action: 'report', report: reportInput, operation_key: 'pm-proof',
+    expected_version: 3, requirements_revision: 2, requirements_sha256: 'a'.repeat(64) }, run(true))
+  const ownerReport = spawn.mock.lastCall as unknown as typeof start
+  expect(ownerReport[0].argv).toEqual(['/usr/local/bin/project-workflow', '--json', 'step',
+    '--task=MARKET-3', '--report', '-', '--operation-key=pm-proof', '--expected-version=3',
+    '--requirements-revision=2', '--requirements-sha256=' + 'a'.repeat(64)])
+  expect(JSON.parse(ownerReport[0].stdio.stdin.data)).toEqual(report)
+  await workflow.tool.execute({ action: 'receipt', operation_key: 'step-2' }, run(true))
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/project-workflow', '--json', 'history', '--task=MARKET-3', '--operation-key=step-2'],
     env: { PROJECT_WORKFLOW_API_TOKEN: workflowToken, PROJECT_WORKFLOW_MODE: 'platform' },
@@ -167,7 +190,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
       stderr: { readFrom: () => ({ text: '', lossy: false }) },
     },
   }))
-  await expect(workflow.tool.execute({ operation_key: 'step-2' }, run(true))).resolves.toEqual({
+  await expect(workflow.tool.execute({ action: 'receipt', operation_key: 'step-2' }, run(true))).resolves.toEqual({
     exit_code: 1,
     output: commandError.replace(workflowToken, '[credential]'),
   })
