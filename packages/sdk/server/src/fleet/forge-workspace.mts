@@ -106,38 +106,54 @@ function list(value: unknown): Record<string, unknown>[] {
   return value.map(record)
 }
 
-/** Read a bounded log page from a failed check of the admitted session. */
-async function readFailedCheck(
+/** Read a bounded log page from a failed prepare or check of the admitted session. */
+async function readFailedOperation(
   args: ForgeArgs, operation: Record<string, unknown>, card: Record<string, unknown>,
   session: Record<string, unknown>, cli: (options: string[]) => Promise<CommandResult>,
 ): Promise<CommandResult> {
   const request = record(operation.request)
-  const commit = string(request.source_commit, sha, 'Forge check has no source commit')
   if (operation.id !== args.operation_id || operation.workspace_id !== card.id || operation.actor_id !== session.actor_id
-    || operation.state !== 'failed' || request.action !== 'check'
+    || operation.state !== 'failed' || (request.action !== 'check' && request.action !== 'prepare')
     || !(Date.parse(String(operation.created_at)) >= Date.parse(String(session.started_at)))) {
-    throw new Error('Use a failed check from the current Developer session')
+    throw new Error('Use a failed prepare or check from the current Developer session')
   }
-  const pipelineId = string(operation.pipeline_id, uuid, 'Failed Forge check has no pipeline')
+  const source = request.action === 'prepare'
+    ? list(request.sources).find(item => item.repository_id === card.repository_id)?.commit
+    : request.source_commit
+  const commit = string(source, sha, 'Forge operation has no assigned source commit')
+  const pipelineId = string(operation.pipeline_id, uuid, 'Failed Forge operation has no pipeline')
   const detail = await cli(['pipeline', 'show', '--id', pipelineId])
   if (detail.exit_code !== 0) return detail
   const { pipeline, plan, stages } = record(JSON.parse(detail.output))
   const savedPipeline = record(pipeline)
   if (savedPipeline.id !== pipelineId || savedPipeline.project_id !== card.project_id
     || savedPipeline.git_ref !== commit || record(plan).resolved_commit_sha !== commit) {
-    throw new Error('Forge check pipeline differs from the checked source')
+    throw new Error('Forge operation pipeline differs from the assigned source')
   }
   const failed = list(stages).filter(stage => stage.pipeline_id === pipelineId).flatMap(stage =>
     list(stage.jobs).filter(job => job.stage_id === stage.id && job.status === 'failed'))
     .map(job => ({ id: string(job.id, uuid, 'Failed Forge job has no UUID'), name: job.name }))
   const selected = args.job_id === undefined ? failed[0] : failed.find(job => job.id === args.job_id)
-  if (args.job_id !== undefined && !selected) throw new Error('Job is outside the failed check')
+  if (args.job_id !== undefined && !selected) throw new Error('Job is outside the failed operation')
   if (!selected) return { exit_code: 0, output: JSON.stringify({ ...operation, diagnostics: { failed_jobs: failed } }) }
   const options = ['job', 'logs-page', '--id', selected.id, '--limit', '30']
   if (args.before !== undefined) {
     if (!Number.isSafeInteger(args.before) || args.before < 1) throw new Error('Use a positive log sequence cursor')
     options.push('--before', String(args.before))
   }
+  const attempts = await cli(['job', 'attempts', '--id', selected.id])
+  if (attempts.exit_code !== 0) return attempts
+  const latest = list(JSON.parse(attempts.output)).reduce<Record<string, unknown> | undefined>((current, attempt) => {
+    if (attempt.job_id !== selected.id || !Number.isSafeInteger(attempt.attempt_no) || Number(attempt.attempt_no) < 1) {
+      throw new Error('Forge returned another job or an invalid attempt')
+    }
+    return !current || Number(attempt.attempt_no) > Number(current.attempt_no) ? attempt : current
+  }, undefined)
+  const latestAttempt = latest ? {
+    id: string(latest.id, uuid, 'Forge attempt has no UUID'), attempt_no: latest.attempt_no,
+    status: latest.status, exit_code: latest.exit_code,
+    error_tail: typeof latest.error_tail === 'string' ? latest.error_tail.slice(-4000) : null,
+  } : null
   const logs = await cli(options)
   if (logs.exit_code !== 0) return logs
   const page = record(JSON.parse(logs.output))
@@ -146,7 +162,7 @@ async function readFailedCheck(
     return { sequence: item.sequence, message: String(item.message).slice(-2000) }
   })
   return { exit_code: 0, output: JSON.stringify({ ...operation, diagnostics: {
-    failed_jobs: failed, job_id: selected.id, items, total: page.total, has_more_before: page.has_more_before,
+    failed_jobs: failed, job_id: selected.id, latest_attempt: latestAttempt, items, total: page.total, has_more_before: page.has_more_before,
   } }) }
 }
 
@@ -273,10 +289,11 @@ export async function executeForgeWorkspace(
     if (args.action === 'operation') {
       const current = observed.actor_id === session.actor_id
         && Date.parse(String(observed.created_at)) >= Date.parse(String(session.started_at))
-      if (current && observed.state === 'failed' && observed.pipeline_id != null && record(observed.request).action === 'check') {
-        return readFailedCheck(args, observed, card, session, cli)
+      if (current && observed.state === 'failed' && observed.pipeline_id != null
+        && ['check', 'prepare'].includes(String(record(observed.request).action))) {
+        return readFailedOperation(args, observed, card, session, cli)
       }
-      if (args.job_id !== undefined || args.before !== undefined) throw new Error('Log paging requires a failed check from the current Developer session')
+      if (args.job_id !== undefined || args.before !== undefined) throw new Error('Log paging requires a failed prepare or check from the current Developer session')
       return operation
     }
     return readPublication(id, observed, card, session, cli, signal)
