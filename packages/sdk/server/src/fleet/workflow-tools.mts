@@ -555,14 +555,14 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'task_tracker',
-    description: 'Read or update the Tracker task assigned to this run. Tracker checks assignment and owner permissions.',
+    description: 'Read or update the Tracker task assigned to this run. Tracker checks assignment and owner permissions. In context, requirement_revision and previous_result_id identify the current task only; a first PM Draft can have no previous result. parent_decomposition.source identifies the confirmed requirements and accepted analysis of parent_task_id, with its own independent revision numbers. When referencing parent requirements, cite parent_task_key and the parent source revision together. Confirmation always uses the current task revision.',
     parameters: {
       action: { type: 'string', required: true,
       enum: [...reads.keys(), ...writes.keys(), 'project_experience', 'confirmation', 'read_completion', 'completion_operation',
           'upload_artifact', 'previous_result', 'read_artifact',
           'read_decomposition', 'save_decomposition', 'decomposition_operation', 'decomposition_revision'] },
       query: { type: 'string', description: 'Focused query for project_experience in the current assignment.' },
-      document: { type: 'string', description: 'JSON request body as a string. For start use only {"idempotency_key":"<stable key>"}. The tool adds the current assignment fence. Use complete for PM and propose_result for a technical result.' },
+      document: { type: 'string', description: 'JSON request body for writes other than start. For start omit document: the tool builds the key and fence from the current execution. Use complete for PM and propose_result for a technical result.' },
       revision: { type: 'integer', description: 'Exact requirements or decomposition revision to read.' },
       operation_key: { type: 'string', description: 'Original key for completion_operation (PM completion or canonical delivery-result:<assignment UUID>) or decomposition_operation. Use read_completion only for PM.' },
       artifact_reference: { type: 'string', description: 'Tracker attachment reference from the accepted result or the upload receipt.' },
@@ -621,8 +621,10 @@ export function apply(ctx: Context) {
           trackerEnv, undefined, exec.signal)
       }
       const write = writes.get(args.action)
-      if (!write || typeof args.document !== 'string') throw new Error('An exact Tracker write document is required')
-      const body = object(args.document)
+      const body: Record<string, unknown> | undefined = args.action === 'start'
+        ? { idempotency_key: `stage-start:${scope.tracker.execution_id}` }
+        : typeof args.document === 'string' ? object(args.document) : undefined
+      if (!write || !body) throw new Error('An exact Tracker write document is required')
       if (args.action === 'start' || args.action === 'propose_result') {
         const current = await readContext(scope, exec.signal)
         if (current.exit_code !== 0) return current

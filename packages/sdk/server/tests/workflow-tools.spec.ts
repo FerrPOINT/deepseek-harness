@@ -76,7 +76,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     '--task', scope.tracker.task_id, '--from-file', '-'])
   expect(start[0].env).toEqual({ TASKTRACKER_TOKEN: trackerToken })
   expect(JSON.parse(start[0].stdio.stdin.data)).toEqual({
-    idempotency_key: 'start',
+    idempotency_key: `stage-start:${scope.tracker.execution_id}`,
     fence: {
       kind: 'pm', agent_id: agentId, assignment_id: scope.tracker.assignment_id,
       execution_id: scope.tracker.execution_id, assignment_version: 7,
@@ -132,6 +132,22 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const sourceRepo = { id: sourceId, namespace, public_name: 'fixture/repository' }
   const sourceCommit = 'a'.repeat(40)
   const response = (value: object) => ({ text: JSON.stringify(value), lossy: false })
+  // Start uses the current execution even if a stale caller remembers another key.
+  text.mockReturnValueOnce(response(pmContext))
+  await tracker.tool.execute({ action: 'start' }, run(true))
+  const repeatedStart = spawn.mock.lastCall as unknown as typeof start
+  expect(JSON.parse(repeatedStart[0].stdio.stdin.data)).toEqual(JSON.parse(start[0].stdio.stdin.data))
+  const restarted = { ...scope, tracker: { ...scope.tracker,
+    assignment_id: '44444444-4444-4444-8444-444444444445',
+    execution_id: '55555555-5555-4555-8555-555555555556', assignment_version: 8 } }
+  text.mockReturnValueOnce(response({ stage: 'Draft', assignment: { ...restarted.tracker, version: 8 } }))
+  await tracker.tool.execute({ action: 'start', document: JSON.stringify({ idempotency_key: 'start' }) }, run(true, restarted))
+  const restartedStart = spawn.mock.lastCall as unknown as typeof start
+  expect(JSON.parse(restartedStart[0].stdio.stdin.data)).toEqual({
+    idempotency_key: `stage-start:${restarted.tracker.execution_id}`,
+    fence: { kind: 'pm', agent_id: agentId, assignment_id: restarted.tracker.assignment_id,
+      execution_id: restarted.tracker.execution_id, assignment_version: 8 },
+  })
   text.mockReturnValueOnce(response(current))
   await workflow.tool.execute({ report, operation_key: 'step-2', expected_version: 2 }, run(true))
   const workflowWrite = spawn.mock.lastCall as unknown as typeof start
@@ -226,7 +242,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   }))
   const technicalStart = spawn.mock.lastCall as unknown as typeof start
   expect(JSON.parse(technicalStart[0].stdio.stdin.data)).toEqual({
-    idempotency_key: 'analysis-start',
+    idempotency_key: `stage-start:${scope.tracker.execution_id}`,
     fence: {
       kind: 'delivery', assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id,
       fencing_token: 7, lease_id: leaseId, expected_lease_version: 3,
