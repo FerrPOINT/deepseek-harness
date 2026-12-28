@@ -173,7 +173,7 @@ export function apply(ctx: Context) {
 
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
-    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. Use profiles to read the selected published workspace profile and the verified development_workspace_id for this assignment.',
+    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. The source record in each tree/blob result confirms the exact commit, base commit and merge base; use that record as readback evidence. Use profiles to read the selected published workspace profile and the verified development_workspace_id for this assignment.',
     parameters: {
       action: { type: 'string', required: true, enum: ['context', 'tree', 'blob', 'profiles'] },
       commit: { type: 'string', description: 'Exact current base commit or historical commit reachable from the bound base branch.' },
@@ -242,7 +242,12 @@ export function apply(ctx: Context) {
       const command = [args.action, '--repo', repo.public_name, '--git-ref', requestedCommit]
       if (path) command.push('--path', path)
       if (args.action === 'tree') command.push('--limit', '20', '--offset', String(args.offset ?? 0))
-      return cli(command)
+      const result = await cli(command)
+      if (result.exit_code !== 0) return result
+      return { exit_code: 0, output: JSON.stringify({ ...object(result.output), source: {
+        repository_id: repo.id, ref: binding.base_ref, commit: requestedCommit, base_commit: commit,
+        merge_base: requestedCommit,
+      } }) }
     },
   }), { when: withoutCheckout })
 

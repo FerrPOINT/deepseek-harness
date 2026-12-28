@@ -199,7 +199,10 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source)).mockReturnValueOnce(response(sourceRepo))
     .mockReturnValueOnce(response({ items: [{ sha: sourceCommit }] })).mockReturnValueOnce(response({ content: 'fixture' }))
   await expect(forgeSource.execute({ action: 'blob', commit: sourceCommit, path: 'README.md' }, run(true)))
-    .resolves.toEqual({ exit_code: 0, output: '{"content":"fixture"}' })
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ content: 'fixture', source: {
+      repository_id: sourceId, ref: source.binding.base_ref, commit: sourceCommit, base_commit: sourceCommit,
+      merge_base: sourceCommit,
+    } }) })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'blob', '--repo', sourceRepo.public_name,
       '--git-ref', sourceCommit, '--path', 'README.md'], env: { CICD_API_TOKEN: forgeToken },
@@ -210,7 +213,10 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     .mockReturnValueOnce(response({ head: sourceCommit, merge_base: historicalCommit }))
     .mockReturnValueOnce(response({ content: 'historical fixture' }))
   await expect(forgeSource.execute({ action: 'blob', commit: historicalCommit, path: 'README.md' }, run(true)))
-    .resolves.toEqual({ exit_code: 0, output: '{"content":"historical fixture"}' })
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ content: 'historical fixture', source: {
+      repository_id: sourceId, ref: source.binding.base_ref, commit: historicalCommit, base_commit: sourceCommit,
+      merge_base: historicalCommit,
+    } }) })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'blob', '--repo', sourceRepo.public_name,
       '--git-ref', historicalCommit, '--path', 'README.md'], env: { CICD_API_TOKEN: forgeToken },
