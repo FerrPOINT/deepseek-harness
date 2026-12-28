@@ -208,6 +208,45 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     .mockReturnValueOnce(response({ ...sourceRepo, namespace: { ...namespace, namespace_id: sourceId } }))
   await expect(forgeSource.execute({ action: 'context' }, run(true))).rejects.toThrow('differs from the Tracker source binding')
 
+  const deployedChild = {
+    task_id: '88888888-8888-4888-8888-888888888888',
+    operation_id: '99999999-9999-4999-8999-999999999999',
+    repository_name: 'fixture/backend', source_commit: 'e'.repeat(40),
+    stand_url: 'http://fixture-stand:8080',
+  }
+  const verification = { ...planning, stage: 'Verification', status: 'InProgress',
+    deployment_verification: { deployments: [deployedChild] } }
+  text.mockReturnValueOnce(response(verification))
+  await expect(forgeSource.execute({ action: 'context' }, run(true))).resolves.toEqual({
+    exit_code: 0, output: JSON.stringify({ deployments: [deployedChild] }),
+  })
+  const deliveredFile = { action: 'blob', deployment_task_id: deployedChild.task_id,
+    commit: deployedChild.source_commit, path: 'docs/contract.md' }
+  for (const stage of ['Verification', 'EpicVerification']) {
+    text.mockReturnValueOnce(response({ ...verification, stage })).mockReturnValueOnce(response({ content: 'contract' }))
+    await expect(forgeSource.execute(deliveredFile, run(true))).resolves.toEqual({ exit_code: 0,
+      output: JSON.stringify({ content: 'contract', source: { task_id: deployedChild.task_id,
+        operation_id: deployedChild.operation_id, repository: deployedChild.repository_name, commit: deployedChild.source_commit } }) })
+    expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+      argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'blob', '--repo', deployedChild.repository_name,
+        '--git-ref', deployedChild.source_commit, '--path', 'docs/contract.md'], env: { CICD_API_TOKEN: forgeToken },
+    }))
+  }
+  for (const args of [{ ...deliveredFile, commit: sourceCommit }, { ...deliveredFile, deployment_task_id: scope.tracker.task_id }]) {
+    text.mockReturnValueOnce(response(verification))
+    const callsBefore = spawn.mock.calls.length
+    await expect(forgeSource.execute(args, run(true))).rejects.toThrow('exact task and commit')
+    expect(spawn.mock.calls.length).toBe(callsBefore + 1)
+  }
+  text.mockReturnValueOnce(response({ ...verification, status: 'Ready' }))
+  await expect(forgeSource.execute(deliveredFile, run(true))).rejects.toThrow('active parent verification')
+  text.mockReturnValueOnce(response({ ...verification, deployment_verification: undefined }))
+  await expect(forgeSource.execute(deliveredFile, run(true))).rejects.toThrow('confirmed deployments')
+  text.mockReturnValueOnce(response(verification))
+  await expect(forgeSource.execute({ ...deliveredFile, path: '../secret' }, run(true))).rejects.toThrow('Invalid repository path')
+  text.mockReturnValueOnce(response(planning))
+  await expect(forgeSource.execute(deliveredFile, run(true))).rejects.toThrow('Deployment task selection requires parent verification')
+
   const profileWorkspace = '77777777-7777-4777-8777-777777777777'
   const profileProject = '77777777-8777-4777-8777-777777777777'
   const profileTarget = '77777777-9777-4777-8777-777777777777'
@@ -400,7 +439,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
 
   const parentContext = { ...architecture, parent_decomposition: { analysis_artifact: saved.artifact.receipt } }
   text.mockReturnValueOnce(response(parentContext)).mockReturnValueOnce(response({}))
-  spawn.mockClear().mockImplementationOnce(originalSpawn).mockImplementationOnce(spec => {
+  spawn.mockClear().mockImplementationOnce(originalSpawn).mockImplementationOnce((spec) => {
     temporaryFile = spec.argv.at(-1)!
     expect(spec.argv.slice(0, -1)).toEqual(['/usr/local/bin/task-tracker', 'attachment', 'download', artifactId,
       '--source-task', scope.tracker.task_id, '--out'])
