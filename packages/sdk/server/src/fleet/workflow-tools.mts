@@ -717,51 +717,33 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'project_workflow',
-    description: 'Read the assigned Workflow phase, submit a phase report, or read the original receipt by operation key.',
+    description: 'Read the assigned phase with action=context, submit with action=report, or read the original operation with action=receipt. The report uses five sibling fields; this tool constructs the canonical CLI PhaseReport.',
     parameters: {
+      action: { type: 'string', required: true, enum: ['context', 'report', 'receipt'] },
       report: {
         type: 'object',
         additionalProperties: false,
-        description: 'PhaseReport with the required source, result, and unresolved fields.',
+        description: 'Required only for action=report. All five fields are required. No source or result wrapper. Example: {"request":"Owner request","decisions":[],"assumptions":[],"unresolved":[],"artifacts":[{"name":"design","content":"Actual work"}]}.',
         properties: {
-          source: {
-            type: 'object', required: true, additionalProperties: false,
-            properties: {
-              request: { type: 'string', required: true },
-              decisions: {
-                type: 'array', required: true,
-                items: {
-                  type: 'object', additionalProperties: false,
-                  properties: {
-                    subject: { type: 'string', required: true },
-                    value: { type: 'json', required: true },
-                  },
-                },
+          request: { type: 'string', required: true, description: 'Original request and its relevant context.' },
+          decisions: {
+            type: 'array', required: true,
+            description: 'Actual owner decisions, never the agent’s proposal.',
+            items: {
+              type: 'object', additionalProperties: false,
+              properties: {
+                subject: { type: 'string', required: true },
+                value: { type: 'json', required: true },
               },
             },
           },
-          result: {
-            type: 'object', required: true, additionalProperties: false,
-            properties: {
-              artifacts: {
-                type: 'array', required: true,
-                items: {
-                  type: 'object', additionalProperties: false,
-                  properties: {
-                    name: { type: 'string', required: true },
-                    content: {
-                      required: true,
-                      oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }],
-                      description: 'Artifact content is a string or JSON object. Put lists inside an object.',
-                    },
-                  },
-                },
-              },
-              assumptions: { type: 'array', required: true, items: { type: 'string' } },
-            },
+          assumptions: {
+            type: 'array', required: true, items: { type: 'string' },
+            description: 'Assumptions of the work, or an empty array. Sibling of artifacts.',
           },
           unresolved: {
             type: 'array', required: true,
+            description: 'Unresolved questions or obstacles, or an empty array. Sibling of artifacts.',
             items: {
               type: 'object', additionalProperties: false,
               properties: {
@@ -770,38 +752,62 @@ export function apply(ctx: Context) {
               },
             },
           },
+          artifacts: {
+            type: 'array', required: true,
+            description: 'Actual complete work artifacts. Each item must be an object with name and content.',
+            items: {
+              type: 'object', additionalProperties: false,
+              properties: {
+                name: { type: 'string', required: true },
+                content: {
+                  required: true,
+                  oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }],
+                  description: 'Artifact content is a string or JSON object. Put lists inside an object.',
+                },
+              },
+            },
+          },
         },
       },
-      expected_version: { type: 'integer', description: 'Required with a report. Use the version returned by the current Workflow phase.' },
-      operation_key: { type: 'string', description: 'Required with a report. Use alone to read the receipt of the original report.' },
-      requirements_revision: { type: 'integer', description: 'Owner-confirmed revision for the final Project Manager report only.' },
-      requirements_sha256: { type: 'string', description: 'Owner-confirmed content hash for the final Project Manager report only.' },
+      expected_version: { type: 'integer', description: 'Required for action=report. Use the version returned by the current Workflow phase.' },
+      operation_key: { type: 'string', description: 'Required for action=report and action=receipt. Use the original key when reading a receipt.' },
+      requirements_revision: { type: 'integer', description: 'Only for a report requiring owner confirmation.' },
+      requirements_sha256: { type: 'string', description: 'Only for a report requiring owner confirmation.' },
     },
     output,
     timeoutMs: 120000,
     async execute(args, exec) {
       const scope = requireScope(exec)
       const options = [`--task=${scope.workflow}`]
-      if (args.report === undefined && args.operation_key !== undefined) {
-        return execute([workflowProgram, '--json', 'history', ...options, `--operation-key=${args.operation_key}`],
-          workflowEnv, undefined, exec.signal)
-      }
-      if (args.report !== undefined) {
-        if (!positiveInteger(args.expected_version) || !args.operation_key) {
-          throw new Error('Workflow reports require the exact phase version and operation key')
+      if (args.action !== 'report') {
+        if (args.report !== undefined || args.expected_version !== undefined
+          || args.requirements_revision !== undefined || args.requirements_sha256 !== undefined) {
+          throw new Error('Report fields require action=report')
         }
-        const current = await readContext(scope, exec.signal)
-        if (current.exit_code !== 0) return current
-        currentContext(current.output, scope)
-        options.push('--report', '-', `--operation-key=${args.operation_key}`, `--expected-version=${args.expected_version}`)
-        if (args.requirements_revision !== undefined || args.requirements_sha256 !== undefined) {
-          if (!positiveInteger(args.requirements_revision) || !sha256Pattern.test(args.requirements_sha256 ?? '')) {
-            throw new Error('Owner confirmation requires the saved requirements revision and hash')
-          }
-          options.push(`--requirements-revision=${args.requirements_revision}`, `--requirements-sha256=${args.requirements_sha256}`)
+        if (args.action === 'receipt') {
+          if (!args.operation_key) throw new Error('Receipt requires the original operation key')
+          return execute([workflowProgram, '--json', 'history', ...options, `--operation-key=${args.operation_key}`],
+            workflowEnv, undefined, exec.signal)
         }
+        if (args.operation_key !== undefined) throw new Error('Read an operation key using action=receipt')
+        return execute([workflowProgram, '--json', 'step', ...options], workflowEnv, undefined, exec.signal)
       }
-      return execute([workflowProgram, '--json', 'step', ...options], workflowEnv, JSON.stringify(args.report), exec.signal)
+      if (!args.report || !positiveInteger(args.expected_version) || !args.operation_key) {
+        throw new Error('Workflow reports require the report, exact phase version and operation key')
+      }
+      options.push('--report', '-', `--operation-key=${args.operation_key}`, `--expected-version=${args.expected_version}`)
+      if (args.requirements_revision !== undefined || args.requirements_sha256 !== undefined) {
+        if (!positiveInteger(args.requirements_revision) || !sha256Pattern.test(args.requirements_sha256 ?? '')) {
+          throw new Error('Owner confirmation requires the saved requirements revision and hash')
+        }
+        options.push(`--requirements-revision=${args.requirements_revision}`, `--requirements-sha256=${args.requirements_sha256}`)
+      }
+      const current = await readContext(scope, exec.signal)
+      if (current.exit_code !== 0) return current
+      currentContext(current.output, scope)
+      const { request, decisions, artifacts, assumptions, unresolved } = args.report
+      const report = { source: { request, decisions }, result: { artifacts, assumptions }, unresolved }
+      return execute([workflowProgram, '--json', 'step', ...options], workflowEnv, JSON.stringify(report), exec.signal)
     },
   }), { when })
 }
