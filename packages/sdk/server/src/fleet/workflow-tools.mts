@@ -288,7 +288,7 @@ export function apply(ctx: Context) {
       parameters: {
         action: { type: 'string', required: true, enum: forgeActions,
           description: 'After a publish check succeeds, use publication to read the immutable image artifact for the Workflow report.' },
-        operation_id: { type: 'string', description: 'Original Forge operation UUID for prepare, check, operation, or publication. For a failed check, operation includes its job log.' },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID for prepare, check, operation, or publication. For a failed prepare or check, operation includes the latest job attempt diagnostic and available job logs.' },
         job_id: { type: 'string', description: 'Select a failed job from operation.diagnostics.failed_jobs.' },
         before: { type: 'integer', description: 'Read an earlier log page of the failed job before this sequence.' },
         expected_version: { type: 'integer', description: 'Expected workspace version for prepare or check.' },

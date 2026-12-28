@@ -230,7 +230,7 @@ it('prepares and pushes using the assigned workspace UUID with a shared agent vo
   }
 })
 
-it('returns failed check diagnostics only for jobs of the assigned session and supports earlier log pages', async () => {
+it('returns failed prepare and check diagnostics only for jobs of the assigned session and supports earlier log pages', async () => {
   const task = '11111111-1111-4111-8111-111111111111'
   const workspace = '22222222-2222-4222-8222-222222222222'
   const repository = '33333333-3333-4333-8333-333333333333'
@@ -257,22 +257,29 @@ it('returns failed check diagnostics only for jobs of the assigned session and s
     } }
   const operation = { id: operationId, workspace_id: workspace, actor_id: actor, state: 'failed',
     created_at: '2026-01-01T10:01:00Z', pipeline_id: pipelineId,
-    request: { action: 'check', recipe: 'quality', source_commit: commit } }
+    request: { action: 'check', recipe: 'quality', source_commit: commit } as Record<string, unknown> }
   const pipeline = { pipeline: { id: pipelineId, project_id: project, git_ref: commit, status: 'failed' },
     plan: { resolved_commit_sha: commit }, stages: [{ id: 'stage', pipeline_id: pipelineId, jobs: [
       { id: jobId, stage_id: 'stage', name: 'quality', status: 'failed' },
     ] }] }
   const log = { job_id: jobId, sequence: 10, message: 'format check failed' }
+  const attempt = { id: actor, job_id: jobId, attempt_no: 2, status: 'failed', exit_code: 1, error_tail: 'format check failed' }
+  let attemptRows = [attempt, { ...attempt, attempt_no: 1, error_tail: 'older failure' }]
+  let logRows = [log]
   const reply = (value: unknown) => ({ exit_code: 0, output: JSON.stringify(value) })
   const execute = vi.fn(async (argv: string[]) => {
     const [entity, action] = argv.slice(3)
     if (entity === 'dev-workspace' && action === 'show') return reply({ workspace: card, session })
     if (entity === 'dev-workspace' && action === 'operation') return reply(operation)
     if (entity === 'pipeline' && action === 'show') return reply(pipeline)
+    if (entity === 'job' && action === 'attempts') {
+      expect(argv.slice(3, 7)).toEqual(['job', 'attempts', '--id', jobId])
+      return reply(attemptRows)
+    }
     if (entity === 'job' && action === 'logs-page') {
       expect(argv.slice(3, 7)).toEqual(['job', 'logs-page', '--id', jobId])
       if (argv.includes('--before')) expect(argv.at(-1)).toBe('10')
-      return reply({ items: [log], has_more_before: true, total: 15 })
+      return reply({ items: logRows, has_more_before: true, total: 15 })
     }
     throw new Error('Unexpected Forge command')
   })
@@ -280,11 +287,21 @@ it('returns failed check diagnostics only for jobs of the assigned session and s
   const args = { action: 'operation' as const, operation_id: operationId }
   const result = await executeForgeWorkspace(args, scope, context, 'key', signal, execute)
   expect(JSON.parse(result.output).diagnostics).toEqual({ failed_jobs: [{ id: jobId, name: 'quality' }], job_id: jobId,
+    latest_attempt: { id: actor, attempt_no: 2, status: 'failed', exit_code: 1, error_tail: 'format check failed' },
     items: [{ sequence: 10, message: 'format check failed' }], has_more_before: true, total: 15 })
   await expect(executeForgeWorkspace({ ...args, job_id: jobId, before: 10 }, scope, context, 'key', signal, execute)).resolves.toMatchObject({ exit_code: 0 })
-  await expect(executeForgeWorkspace({ ...args, job_id: actor }, scope, context, 'key', signal, execute)).rejects.toThrow('outside the failed check')
+  await expect(executeForgeWorkspace({ ...args, job_id: actor }, scope, context, 'key', signal, execute)).rejects.toThrow('outside the failed operation')
+  operation.request = { action: 'prepare', sources: [{ repository_id: repository, commit }] }
+  logRows = []
+  attemptRows = [{ ...attempt, error_tail: 'Pod not admitted' }]
+  const prepared = await executeForgeWorkspace(args, scope, context, 'key', signal, execute)
+  expect(JSON.parse(prepared.output).diagnostics).toMatchObject({ items: [], latest_attempt: { error_tail: 'Pod not admitted' } })
+  attemptRows = [{ ...attempt, job_id: actor }]
+  await expect(executeForgeWorkspace(args, scope, context, 'key', signal, execute)).rejects.toThrow('another job')
+  operation.request = { action: 'prepare', sources: [{ repository_id: actor, commit }] }
+  await expect(executeForgeWorkspace(args, scope, context, 'key', signal, execute)).rejects.toThrow('no assigned source commit')
   operation.created_at = '2026-01-01T09:59:00Z'
   await expect(executeForgeWorkspace(args, scope, context, 'key', signal, execute)).resolves.toEqual(reply(operation))
   await expect(executeForgeWorkspace({ ...args, job_id: jobId }, scope, context, 'key', signal, execute)).rejects.toThrow('current Developer session')
-  expect(execute.mock.calls.filter(([argv]) => argv.includes('logs-page'))).toHaveLength(2)
+  expect(execute.mock.calls.filter(([argv]) => argv.includes('logs-page'))).toHaveLength(3)
 })
