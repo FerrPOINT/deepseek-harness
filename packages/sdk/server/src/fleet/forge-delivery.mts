@@ -2,20 +2,22 @@ import { createHash } from 'node:crypto'
 import { forgeSessionMatchesSource, readAssignedForgeWorkspace, type CommandResult } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 
-type DeliveryAction = 'candidate' | 'plan' | 'workspace' | 'publication' | 'environments' | 'merge' | 'deploy' | 'operation' | 'reconcile' | 'source_tree' | 'source_blob' | 'runtime_get'
+type DeliveryAction = 'candidate' | 'plan' | 'workspace' | 'publication' | 'environments' | 'configure_environment' | 'merge' | 'deploy' | 'operation' | 'reconcile' | 'source_tree' | 'source_blob' | 'runtime_get'
 export const deliveryActions: readonly DeliveryAction[] = [
-  'candidate', 'plan', 'workspace', 'publication', 'environments', 'merge', 'deploy', 'operation', 'reconcile', 'source_tree', 'source_blob', 'runtime_get',
+  'candidate', 'plan', 'workspace', 'publication', 'environments', 'configure_environment', 'merge', 'deploy', 'operation', 'reconcile', 'source_tree', 'source_blob', 'runtime_get',
 ]
 export type DeliveryArgs = {
   action: DeliveryAction
   operation_id?: string
+  environment_id?: string
+  document?: string
   expected_version?: number
   recipe?: string
   path?: string
   offset?: number
 }
 
-type Cli = (options: string[]) => Promise<CommandResult>
+type Cli = (options: string[], input?: string) => Promise<CommandResult>
 type Candidate = {
   tester: Record<string, unknown>
   reviewer: Record<string, unknown>
@@ -192,6 +194,24 @@ export async function executeForgeDelivery(
   }
   const publication = await sourcePublication(candidate, card, forge, workspaceCli)
   if ('failure' in publication) return publication.failure
+  if (args.action === 'configure_environment') {
+    currentSession(details, workspace, scope, source)
+    const plan = await requirePlan(readPlan)
+    if (plan.exit_code !== 0) return plan
+    const id = field(args.environment_id, uuid, 'Use the registered stand component UUID')
+    const environments = await forge(['environment', 'list', '--project', field(card.project_id, uuid, 'Forge workspace project UUID is missing')])
+    if (environments.exit_code !== 0) return environments
+    const selected = list(JSON.parse(environments.output)).find(environment => environment.id === id
+      && environment.purpose === 'stand_component')
+    if (!selected) throw new Error('The component does not belong to the assigned repository')
+    const binding = record(selected.stand_binding)
+    if (typeof args.document !== 'string' || Buffer.byteLength(args.document) > 65536) throw new Error('Provide the Kubernetes target JSON document')
+    const target = record(JSON.parse(args.document))
+    if (target.cluster !== binding.cluster || target.namespace !== binding.namespace || target.release !== binding.release) {
+      throw new Error('Kubernetes target differs from the registered physical stand and component release')
+    }
+    return forge(['environment', 'update', '--id', id, '--kubernetes-target-file', '-'], JSON.stringify(target))
+  }
   if (args.action === 'source_tree' || args.action === 'source_blob') {
     currentSession(details, workspace, scope, source)
     const repository = field(card.repository_id, uuid, 'Accepted delivery repository UUID is missing')
@@ -243,12 +263,26 @@ export async function executeForgeDelivery(
       const environments = await forge(['environment', 'list', '--project', field(card.project_id, uuid, 'Forge workspace project UUID is missing')])
       if (environments.exit_code !== 0) return environments
       const targets = list(JSON.parse(environments.output)).filter(environment => {
-        if (environment.purpose !== 'stand' || !environment.kubernetes_target) return false
+        if (!['stand', 'stand_component'].includes(String(environment.purpose)) || !environment.kubernetes_target) return false
         const target = record(environment.kubernetes_target)
         return target.cluster === receipt.cluster && target.namespace === receipt.namespace && target.release === receipt.release
       })
-      if (targets.length !== 1 || typeof targets[0]!.url !== 'string') throw new Error('Forge has no published request URL for the deployed stand')
-      const origin = new URL(targets[0]!.url as string)
+      if (targets.length !== 1) throw new Error('Forge has no unique target for the deployed release')
+      const environment = targets[0]!
+      const target = record(environment.kubernetes_target)
+      let address = environment.url
+      if (environment.purpose === 'stand_component') {
+        const service = record(target.health_service)
+        const binding = record(environment.stand_binding)
+        const namespace = field(target.namespace, /^[a-z0-9][a-z0-9-]{0,62}$/, 'Invalid component namespace')
+        const name = field(service.name, /^[a-z0-9][a-z0-9-]{0,62}$/, 'Invalid component service')
+        if (target.release !== binding.release || namespace !== binding.namespace || target.cluster !== binding.cluster
+          || (name !== binding.release && !name.startsWith(`${String(binding.release)}-`)) || typeof service.port !== 'number'
+          || !Number.isInteger(service.port) || service.port < 1 || service.port > 65535) throw new Error('Invalid deployed component service')
+        address = `http://${name}.${namespace}.svc.cluster.local:${service.port}`
+      }
+      if (typeof address !== 'string') throw new Error('Forge has no published request URL for the deployed stand')
+      const origin = new URL(address)
       const path = args.path ?? ''
       if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.search || origin.hash
         || origin.pathname !== '/' || !path.startsWith('/') || path.startsWith('//') || /[\\\p{Cc}]/u.test(path)) {
