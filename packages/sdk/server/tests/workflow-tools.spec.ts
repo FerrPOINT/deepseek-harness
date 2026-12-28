@@ -254,14 +254,27 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     workflow_receipt: { reference: 'workflow-result', sha256: 'a'.repeat(64) },
     result: { role: 'analyst', analysis: { reference: 'analysis.md', sha256: 'b'.repeat(64) } },
   }
-  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
-    .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
+  const terminalRef = '6a1078de-7126-4c12-9fe5-d2c36d20bd9e'
+  const terminalReceipt = { reference: `workflow-configured-cli:${terminalRef}:42`, sha256: 'c'.repeat(64) }
+  const terminalHistory = { task: scope.workflow, assignment_ref: scope.tracker.assignment_id,
+    business_task_ref: scope.tracker.task_id, concrete_agent_ref: scope.tracker.agent_id, execution_ref: terminalRef,
+    status: 'done', records: [{ history_id: 42, result: { complete: true, execution_ref: terminalRef, workflow_receipt: terminalReceipt } }] }
+  text.mockReturnValueOnce(response(current)).mockReturnValueOnce(response(delivery))
+    .mockReturnValueOnce(response({ ...terminalHistory, status: 'active' }))
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ action: 'propose_result', document: JSON.stringify(proposal) }, run(true)))
+    .rejects.toThrow('Complete the current Workflow')
+  expect(spawn).toHaveBeenCalledTimes(3)
+  text.mockReturnValueOnce(response(current)).mockReturnValueOnce(response(delivery))
+    .mockReturnValueOnce(response(terminalHistory))
+  spawn.mockClear()
   await tracker.tool.execute({ action: 'propose_result', document: JSON.stringify(proposal) }, run(true))
+  expect(spawn.mock.calls[2][0].argv).toEqual(['/usr/local/bin/project-workflow', '--json', 'history', `--task=${scope.workflow}`, '--n=1'])
   const proposed = spawn.mock.lastCall as unknown as typeof start
   expect(proposed[0].argv).toEqual(['/usr/local/bin/task-tracker', 'sdlc', 'result', 'propose',
     '--task', scope.tracker.task_id, '--from-file', '-'])
   expect(JSON.parse(proposed[0].stdio.stdin.data)).toEqual({
-    ...proposal, fence: {
+    ...proposal, workflow_receipt: terminalReceipt, idempotency_key: `delivery-result:${scope.tracker.assignment_id}`, fence: {
       assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id,
       fencing_token: 7, lease_id: leaseId, expected_lease_version: 3,
     },
