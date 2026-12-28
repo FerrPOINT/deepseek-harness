@@ -287,8 +287,8 @@ export function apply(ctx: Context) {
       description: 'Use Forge and authenticated Git for the current Developer assignment. pull_requests reads linked PRs and exact candidate head; create_pr reuses an existing open candidate PR or creates one. Use the shell to edit and commit local files.',
       parameters: {
         action: { type: 'string', required: true, enum: forgeActions,
-          description: 'After a publish check succeeds, use publication to read the immutable image artifact for the Workflow report.' },
-        operation_id: { type: 'string', description: 'Original Forge operation UUID for prepare, check, operation, or publication. For a failed prepare or check, operation includes the latest job attempt diagnostic and available job logs.' },
+          description: 'Use wait for a queued or running prepare/check with its original operation UUID. Each wait lasts up to 90 seconds; if the CLI reports the operation is still unconfirmed, call wait again with the same UUID. After a publish check succeeds, use publication to read the immutable image artifact for the Workflow report.' },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID for prepare, check, operation, wait, or publication. For a failed prepare or check, operation includes the latest job attempt diagnostic and available job logs.' },
         job_id: { type: 'string', description: 'Select a failed job from operation.diagnostics.failed_jobs.' },
         before: { type: 'integer', description: 'Read an earlier log page of the failed job before this sequence.' },
         expected_version: { type: 'integer', description: 'Expected workspace version for prepare or check.' },

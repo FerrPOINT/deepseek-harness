@@ -258,6 +258,7 @@ it('returns failed prepare and check diagnostics only for jobs of the assigned s
   const operation = { id: operationId, workspace_id: workspace, actor_id: actor, state: 'failed',
     created_at: '2026-01-01T10:01:00Z', pipeline_id: pipelineId,
     request: { action: 'check', recipe: 'quality', source_commit: commit } as Record<string, unknown> }
+  let waitReply: { exit_code: number; output: string } | undefined
   const pipeline = { pipeline: { id: pipelineId, project_id: project, git_ref: commit, status: 'failed' },
     plan: { resolved_commit_sha: commit }, stages: [{ id: 'stage', pipeline_id: pipelineId, jobs: [
       { id: jobId, stage_id: 'stage', name: 'quality', status: 'failed' },
@@ -267,10 +268,16 @@ it('returns failed prepare and check diagnostics only for jobs of the assigned s
   let attemptRows = [attempt, { ...attempt, attempt_no: 1, error_tail: 'older failure' }]
   let logRows = [log]
   const reply = (value: unknown) => ({ exit_code: 0, output: JSON.stringify(value) })
-  const execute = vi.fn(async (argv: string[]) => {
+  const execute = vi.fn(async (argv: string[], _env: unknown, _input: unknown, execSignal: AbortSignal) => {
     const [entity, action] = argv.slice(3)
     if (entity === 'dev-workspace' && action === 'show') return reply({ workspace: card, session })
     if (entity === 'dev-workspace' && action === 'operation') return reply(operation)
+    if (entity === 'dev-workspace' && action === 'wait') {
+      expect(execSignal).toBe(signal)
+      expect(argv.slice(3)).toEqual(['dev-workspace', 'wait', '--workspace', workspace, '--operation-id', operationId, '--timeout-seconds', '90'])
+      if (!waitReply) throw new Error('Unexpected wait')
+      return waitReply
+    }
     if (entity === 'pipeline' && action === 'show') return reply(pipeline)
     if (entity === 'job' && action === 'attempts') {
       expect(argv.slice(3, 7)).toEqual(['job', 'attempts', '--id', jobId])
@@ -304,4 +311,25 @@ it('returns failed prepare and check diagnostics only for jobs of the assigned s
   await expect(executeForgeWorkspace(args, scope, context, 'key', signal, execute)).resolves.toEqual(reply(operation))
   await expect(executeForgeWorkspace({ ...args, job_id: jobId }, scope, context, 'key', signal, execute)).rejects.toThrow('current Developer session')
   expect(execute.mock.calls.filter(([argv]) => argv.includes('logs-page'))).toHaveLength(3)
+  const wait = { action: 'wait' as const, operation_id: operationId }
+  await expect(executeForgeWorkspace(wait, scope, context, 'key', signal, execute)).rejects.toThrow('current Developer session')
+  expect(execute.mock.calls.filter(([argv]) => argv.includes('wait'))).toHaveLength(0)
+  operation.created_at = '2026-01-01T10:01:00Z'
+  operation.request = { action: 'prepare', sources: [{ repository_id: repository, commit }] }
+  operation.state = 'running'
+  waitReply = reply({ ...operation, state: 'succeeded' })
+  await expect(executeForgeWorkspace(wait, scope, context, 'key', signal, execute)).resolves.toEqual(waitReply)
+  waitReply = { exit_code: 1, output: `Operation ${operationId} is not yet confirmed` }
+  await expect(executeForgeWorkspace(wait, scope, context, 'key', signal, execute)).resolves.toEqual(waitReply)
+  waitReply = reply({ ...operation, state: 'failed' })
+  attemptRows = [{ ...attempt, error_tail: 'Pod not admitted' }]
+  const failed = await executeForgeWorkspace(wait, scope, context, 'key', signal, execute)
+  expect(JSON.parse(failed.output).diagnostics.latest_attempt.error_tail).toBe('Pod not admitted')
+  waitReply = reply({ ...operation, id: actor, state: 'succeeded' })
+  await expect(executeForgeWorkspace(wait, scope, context, 'key', signal, execute)).rejects.toThrow('another operation')
+  waitReply = reply({ ...operation, state: 'succeeded', request: { action: 'prepare', sources: [{ repository_id: repository, commit: '2'.repeat(40) }] } })
+  await expect(executeForgeWorkspace(wait, scope, context, 'key', signal, execute)).rejects.toThrow('another operation')
+  operation.actor_id = jobId
+  await expect(executeForgeWorkspace(wait, scope, context, 'key', signal, execute)).rejects.toThrow('current Developer session')
+  expect(execute.mock.calls.filter(([argv]) => argv.includes('wait'))).toHaveLength(5)
 })
