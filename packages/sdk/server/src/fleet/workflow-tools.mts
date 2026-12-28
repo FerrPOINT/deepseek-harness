@@ -549,9 +549,10 @@ export function apply(ctx: Context) {
     description: 'Read or update the Tracker task assigned to this run. Tracker checks assignment and owner permissions.',
     parameters: {
       action: { type: 'string', required: true,
-        enum: [...reads.keys(), ...writes.keys(), 'confirmation', 'read_completion', 'completion_operation',
+      enum: [...reads.keys(), ...writes.keys(), 'project_experience', 'confirmation', 'read_completion', 'completion_operation',
           'upload_artifact', 'previous_result', 'read_artifact',
           'read_decomposition', 'save_decomposition', 'decomposition_operation', 'decomposition_revision'] },
+      query: { type: 'string', description: 'Focused query for project_experience in the current assignment.' },
       document: { type: 'string', description: 'JSON request body as a string. For start use only {"idempotency_key":"<stable key>"}. The tool adds the current assignment fence. Use complete for PM and propose_result for a technical result.' },
       revision: { type: 'integer', description: 'Exact requirements or decomposition revision to read.' },
       operation_key: { type: 'string', description: 'Original key for completion_operation or decomposition_operation.' },
@@ -574,6 +575,12 @@ export function apply(ctx: Context) {
         return readCompletion(scope, args.operation_key, exec.signal)
       }
       const task = ['--task', scope.tracker.task_id]
+      if (args.action === 'project_experience') {
+        const endpoint = process.env.PDLC_AGENTMEMORY_URL
+        if (!endpoint || !args.query?.trim()) throw new Error('Project experience requires the installed endpoint and a query')
+        return execute([trackerProgram, 'sdlc', 'project-experience', ...task, `--query=${args.query}`],
+          { ...trackerEnv, PDLC_AGENTMEMORY_URL: endpoint }, undefined, exec.signal)
+      }
       if (args.action === 'read_decomposition') {
         return execute([trackerProgram, 'decomposition', 'read', ...task], trackerEnv, undefined, exec.signal)
       }
