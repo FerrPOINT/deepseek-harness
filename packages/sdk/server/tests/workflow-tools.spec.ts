@@ -531,6 +531,15 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     env: { CICD_API_TOKEN: forgeToken },
   }))
 
+  const component = { id: profileTarget, purpose: 'stand_component', stand_binding: { release: 'forge-component' } }
+  text.mockReturnValueOnce(response(developerContext)).mockReturnValueOnce(response(developerProfileDetails))
+    .mockReturnValueOnce(response(developerRepository)).mockReturnValueOnce(response([component]))
+  await expect(forge.tool.execute({ action: 'environments' }, run(true, developer)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify([component]) })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'environment', 'list', '--project', profileProject],
+    env: { CICD_API_TOKEN: forgeToken },
+  }))
   text.mockReturnValueOnce(response(developerContext)).mockReturnValueOnce(response(forgeDetails))
     .mockReturnValueOnce(response(developerRepository))
   await expect(forge.tool.execute({ action: 'workspace' }, run(true, developer)))
