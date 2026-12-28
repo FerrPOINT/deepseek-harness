@@ -101,6 +101,8 @@ the input is claimed or this SDK process restarts. Replays of a stored receipt
 send no new input and do not reopen the Session. Fleet-managed Session IDs use
 the reserved `fleet-run-` prefix.
 
+`task_tracker` with `action: "read_artifact"` returns a JSON object with `receipt` (verified Tracker reference and SHA-256 computed over the downloaded bytes), `size_bytes`, and `content` (credential-redacted text). Use the returned receipt as readback evidence and the content for the requested analysis. Parent-analysis reads preserve the same verified receipt.
+
 An admitted run's `project_workflow` tool uses explicit actions: `context` reads the current phase; `receipt` reads the original `operation_key`; `report` submits the exact phase version, operation key and a report object with five required sibling fields: `request`, `decisions`, `assumptions`, `unresolved`, and `artifacts`. The tool constructs and serializes the canonical PhaseReport for the configured Workflow CLI.
 
 For Forge tools, the Tracker source binding identifies the workspace and

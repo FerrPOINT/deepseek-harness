@@ -374,7 +374,10 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
       writeFileSync(temporaryFile, artifact.content)
       return originalSpawn(spec)
     })
-  await expect(tracker.tool.execute(artifactRead, run(true))).resolves.toEqual({ exit_code: 0, output: artifact.content })
+  await expect(tracker.tool.execute(artifactRead, run(true))).resolves.toEqual({ exit_code: 0, output: JSON.stringify({
+    receipt: { reference: saved.artifact.receipt.reference, sha256: hash },
+    size_bytes: Buffer.byteLength(artifact.content), content: artifact.content,
+  }) })
   expect(existsSync(dirname(temporaryFile))).toBe(false)
   expect(spawn.mock.calls.slice(1, 3).map(([spec]) => spec.argv)).toEqual([0, 1].map(offset =>
     ['/usr/local/bin/task-tracker', 'attachment', 'list', '--issue', scope.tracker.task_id, '--limit', '50', '--offset', String(offset)]))
@@ -404,7 +407,10 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     writeFileSync(temporaryFile, artifact.content)
     return originalSpawn(spec)
   })
-  await expect(tracker.tool.execute(artifactRead, run(true))).resolves.toEqual({ exit_code: 0, output: artifact.content })
+  await expect(tracker.tool.execute(artifactRead, run(true))).resolves.toEqual({ exit_code: 0, output: JSON.stringify({
+    receipt: { reference: saved.artifact.receipt.reference, sha256: hash },
+    size_bytes: Buffer.byteLength(artifact.content), content: artifact.content,
+  }) })
   expect(spawn).toHaveBeenCalledTimes(2)
   expect(existsSync(dirname(temporaryFile))).toBe(false)
   text.mockReturnValueOnce(response(parentContext))
