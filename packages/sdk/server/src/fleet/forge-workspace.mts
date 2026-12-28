@@ -41,6 +41,18 @@ function string(value: unknown, pattern: RegExp, message: string): string {
   return value
 }
 
+export async function readAssignedForgeProfile(
+  card: Record<string, unknown>, repositoryId: string, cli: (options: string[]) => Promise<CommandResult>,
+) {
+  const project = string(card.project_id, uuid, 'Forge returned no workspace project')
+  const profiles = await cli(['dev-workspace', 'profiles', '--project', project])
+  if (profiles.exit_code !== 0) return { failure: profiles } as const
+  const profile = list(record(JSON.parse(profiles.output)).items).find(item =>
+    item.id === card.catalog_target_id && item.profile_hash === card.profile_hash && item.repository_id === repositoryId)
+  if (!profile) throw new Error('Forge published workspace profile changed')
+  return { profile } as const
+}
+
 export async function readAssignedForgeWorkspace(
   source: Record<string, unknown>, scope: FleetTaskScope, cli: (options: string[]) => Promise<CommandResult>,
 ) {
@@ -251,12 +263,9 @@ export async function executeForgeWorkspace(
     await gitEnvironment(token, signal), undefined, signal)
   }
 
-  const project = string(card.project_id, uuid, 'Forge returned no workspace project')
-  const profiles = await cli(['dev-workspace', 'profiles', '--project', project])
-  if (profiles.exit_code !== 0) return profiles
-  const profile = list(record(JSON.parse(profiles.output)).items).find(item =>
-    item.id === card.catalog_target_id && item.profile_hash === card.profile_hash && item.repository_id === repositoryId)
-  if (!profile) throw new Error('Forge published workspace profile changed')
+  const selected = await readAssignedForgeProfile(card, repositoryId, cli)
+  if ('failure' in selected) return selected.failure
+  const { profile } = selected
   if (args.action === 'profiles') return { exit_code: 0, output: JSON.stringify(profile) }
   const source = list(profile.repositories).find(item => item.repository_id === repositoryId)
   if (!source) throw new Error('Forge profile has no candidate repository')
