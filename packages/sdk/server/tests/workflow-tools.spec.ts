@@ -377,7 +377,8 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     .mockReturnValueOnce(response(terminalHistory))
   spawn.mockClear()
   await tracker.tool.execute({ action: 'propose_result', document: JSON.stringify(proposal) }, run(true))
-  expect(spawn.mock.calls[2][0].argv).toEqual(['/usr/local/bin/project-workflow', '--json', 'history', `--task=${scope.workflow}`, '--n=1'])
+  expect(spawn).toHaveBeenCalledTimes(4)
+  expect(spawn.mock.calls[2]![0].argv).toEqual(['/usr/local/bin/project-workflow', '--json', 'history', `--task=${scope.workflow}`, '--n=1'])
   const proposed = spawn.mock.lastCall as unknown as typeof start
   expect(proposed[0].argv).toEqual(['/usr/local/bin/task-tracker', 'sdlc', 'result', 'propose',
     '--task', scope.tracker.task_id, '--from-file', '-'])

@@ -26,5 +26,5 @@ interface FleetHubBoundary {
 
 export function createHubModelTransport(descriptor: FleetHubDescriptor, credential: { generation: string; token: string }): {
   matches(request: FleetHubRequest): boolean
-  fetch(request: FleetHubRequest, agent: FleetHubAgent | undefined, boundary: FleetHubBoundary | undefined): typeof fetch
+  fetch(request: FleetHubRequest, agent: FleetHubAgent | undefined, boundary: FleetHubBoundary | undefined, progress: () => void): typeof fetch
 }
