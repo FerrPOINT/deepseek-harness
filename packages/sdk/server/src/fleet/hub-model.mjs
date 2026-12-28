@@ -14,7 +14,7 @@ function isUuid(value) {
 }
 
 function allowsResearchProfileModel(identity, deploymentId) {
-  if (identity.taskScope !== undefined) return false
+  if (identity.taskScope !== undefined || identity.creationScope !== undefined) return false
   if (fleetResearchRun(identity.sessionId, deploymentId) !== undefined) return true
   const [kind, session, agent, ...extra] = identity.sessionId.split(':')
   return kind === 'fleet' && isUuid(session) && agent === deploymentId && extra.length === 0

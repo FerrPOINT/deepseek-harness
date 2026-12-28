@@ -838,6 +838,7 @@ export class HarnessSdkJsonRpcServer {
       sessionId: params.sessionId, deploymentId: params.deploymentId,
       revision: params.revision, requestHash: params.requestHash,
       ...(params.taskScope === undefined ? {} : { taskScope: params.taskScope }),
+      ...(params.creationScope === undefined ? {} : { creationScope: params.creationScope }),
     }
     const prompt = createUserMessage({
       content: [{ type: 'text', text: params.input }], source: { kind: 'user', fleetRun },

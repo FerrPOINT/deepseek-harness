@@ -9,6 +9,55 @@ import { apply } from '../src/fleet/workflow-tools.mjs'
 
 afterEach(() => vi.unstubAllEnvs())
 
+it('gives only the admitted creation card the bounded Tracker creation commands', async () => {
+  const agentId = '11111111-1111-4111-8111-111111111111'
+  const taskId = '22222222-2222-4222-8222-222222222222'
+  const creation = { task_id: taskId, project_id: '33333333-3333-4333-8333-333333333333',
+    tracker_instance_id: 'fixture-tracker', agent_id: agentId, config_revision: 7 }
+  vi.stubEnv('FLEET_AGENT_ID', agentId)
+  vi.stubEnv('TASKTRACKER_TOKEN', 'fixture-tracker-token')
+  vi.stubEnv('PROJECT_WORKFLOW_API_TOKEN', 'fixture-workflow-token')
+  const tools = new Map<string, { tool: ToolDefinition; options: ToolRegistrationOptions }>()
+  const spawn = vi.fn((spec: SubprocessSpawnSpec) => {
+    if (spec.argv.includes('--input')) {
+      expect(JSON.parse(readFileSync(spec.argv.at(-1)!, 'utf8'))).toEqual({ expected_revision: 1, draft: {} })
+    }
+    if (spec.argv.includes('--file')) {
+      expect(readFileSync(spec.argv[spec.argv.indexOf('--file') + 1]!, 'utf8')).toBe('Project material')
+    }
+    return { done: Promise.resolve({ exitCode: 0 }), collected: {
+      stdout: { readFrom: () => ({ text: '{"stage":"Registration"}', lossy: false }) },
+      stderr: { readFrom: () => ({ text: '', lossy: false }) },
+    } }
+  })
+  apply({ tools: { register: (tool: ToolDefinition, options: ToolRegistrationOptions) => {
+    tools.set(tool.name, { tool, options }); return () => { tools.delete(tool.name) }
+  } }, subprocess: { spawn } } as unknown as Context)
+  const tool = tools.get('project_creation')!
+  const signal = new AbortController().signal
+  const run = (scope: unknown): ToolRunContext => ({ signal, agent: { session: {
+    id: 'fleet-run-' + 'a'.repeat(64), ownEvents: () => [{ type: 'agent/inbox/spliced', data: {
+      target: 'next-turn', inserted: [{ source: { kind: 'user', fleetRun: { deploymentId: agentId, creationScope: scope } } }],
+    } }],
+  } } }) as unknown as ToolRunContext
+  await expect(tool.tool.execute({ action: 'read' }, run(undefined))).rejects.toThrow('No Fleet Project Creation')
+  await expect(tool.tool.execute({ action: 'read' }, run({ ...creation, agent_id: creation.project_id }))).rejects.toThrow('Invalid Fleet creation scope')
+  expect(spawn).not.toHaveBeenCalled()
+  await expect(tool.tool.execute({ action: 'read' }, run(creation))).resolves.toMatchObject({ exit_code: 0 })
+  expect(spawn.mock.lastCall?.[0].argv).toEqual(['/usr/local/bin/task-tracker', 'project', 'creation', '--task', taskId, 'read'])
+  expect(spawn.mock.lastCall?.[0].env).toEqual({ TASKTRACKER_TOKEN: 'fixture-tracker-token' })
+  await tool.tool.execute({ action: 'save_draft', document: JSON.stringify({ expected_revision: 1, draft: {} }) }, run(creation))
+  expect(spawn.mock.lastCall?.[0].argv.slice(0, -1)).toEqual(['/usr/local/bin/task-tracker', 'project', 'creation', '--task', taskId, 'save-draft', '--input'])
+  const operation = '44444444-4444-4444-8444-444444444444'
+  await expect(tool.tool.execute({ action: 'material', operation_id: operation, file_name: '../foreign.md', content: 'Project material' }, run(creation)))
+    .rejects.toThrow('file name without path separators')
+  await tool.tool.execute({ action: 'material', operation_id: operation, file_name: 'material.md', content: 'Project material' }, run(creation))
+  expect(spawn.mock.lastCall?.[0].argv).toEqual(['/usr/local/bin/task-tracker', 'project', 'creation', '--task', taskId, 'material', '--file', expect.stringContaining('material.md'), '--operation-id', operation])
+  expect(spawn.mock.lastCall?.[0].env).toEqual({ TASKTRACKER_TOKEN: 'fixture-tracker-token' })
+  await expect(tools.get('task_tracker')!.tool.execute({ action: 'context' }, run(creation))).rejects.toThrow('No Fleet task assignment')
+  expect(spawn).toHaveBeenCalledTimes(3)
+})
+
 it('runs only an assigned CLI and keeps its service identity out of other commands and results', async () => {
   const agentId = '11111111-1111-4111-8111-111111111111'
   const trackerToken = 'fixture-tracker-token'

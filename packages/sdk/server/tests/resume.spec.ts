@@ -490,6 +490,51 @@ describe('SDK persisted session resume', () => {
     expect(restarted.adapter.requests).toHaveLength(0)
   })
 
+  it('retains a creation card scope across restart and rejects conflicting or foreign bindings', async () => {
+    const root = await storageRoot()
+    const first = await initialized(root)
+    const agent = '11111111-1111-4111-8111-111111111111'
+    const run = { ...fleetCommand('fleet-test:creation'), deploymentId: agent }
+    const creationTask = {
+      task_id: '22222222-2222-4222-8222-222222222222',
+      project_id: '33333333-3333-4333-8333-333333333333',
+      tracker_instance_id: 'test-tracker', agent_id: agent, config_revision: 7,
+    }
+    const token = 'workflow-bearer-'.padEnd(64, '0')
+    const http = fleetHttpServer({ token, deploymentId: agent, revision: run.revision,
+      provider: 'mock', model: 'mock', workflowProof: 'a'.repeat(64), workflowTools: true,
+    }, { request: (method, params) => first.server.handleRequest(method, params) }, () => true)
+    http.listen(0, '127.0.0.1')
+    await once(http, 'listening')
+    cleanups.push(async () => { http.closeAllConnections(); http.close(); await once(http, 'close') })
+    const address = http.address()
+    if (address === null || typeof address === 'string') throw new Error('Missing test endpoint')
+    const payload = { session_id: run.sessionId, input: 'Read an unrelated task 999.', creation_task: creationTask }
+    const post = fleetPost(`http://127.0.0.1:${address.port}`, token, run.revision)
+    expect(await (await fetch(`http://127.0.0.1:${address.port}/v1/capabilities`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })).json()).toMatchObject({ features: { creation_task_binding: true } })
+    expect((await post('/v1/runs', run.key, { ...payload, creation_task: { ...creationTask, agent_id: creationTask.project_id } })).status).toBe(422)
+    expect((await post('/v1/runs', run.key, { ...payload, session_id: `fleet-background:${creationTask.task_id}:${agent}` })).status).toBe(422)
+    const accepted = await post('/v1/runs', run.key, payload)
+    expect(accepted.status).toBe(202)
+    const { run_id: runId } = await accepted.json() as { run_id: string }
+    await first.server.wait({ sessionId: runId })
+    expect((await post('/v1/runs/lookup', run.key, { ...payload, creation_task: { ...creationTask, config_revision: 8 } })).status).toBe(409)
+    expect((await post('/v1/runs/lookup', run.key, payload)).status).toBe(200)
+    await first.server.shutdown()
+    await first.ctx.fiber.dispose()
+    const restarted = await initialized(root)
+    await using persisted = await restarted.ctx.sessionPersistence.open(brandString<SessionId>(runId), 'read')
+    const { events } = await persisted.read()
+    expect(events).toContainEqual(expect.objectContaining({ type: 'agent/inbox/spliced', data: expect.objectContaining({
+      inserted: expect.arrayContaining([expect.objectContaining({ source: expect.objectContaining({
+        fleetRun: expect.objectContaining({ creationScope: creationTask }),
+      }) })]),
+    }) }))
+    expect(restarted.adapter.requests).toHaveLength(0)
+  })
+
   it('serves the common Fleet HTTP acceptance, status, SSE replay and exact controls', async () => {
     const root = await storageRoot()
     const first = await runtime(root)

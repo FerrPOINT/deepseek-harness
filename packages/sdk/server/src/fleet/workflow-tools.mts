@@ -11,7 +11,7 @@ import { deliveryActions, executeForgeDelivery } from './forge-delivery.mjs'
 import { executeForgeReview, reviewActions } from './forge-review.mjs'
 import { executeForgeWorkspace, forgeActions, readAssignedForgeProfile, readAssignedForgeWorkspace } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
-import { fleetRunAdmission, fleetTaskScope } from './task-scope.mjs'
+import { fleetCreationScope, fleetRunAdmission, fleetTaskScope } from './task-scope.mjs'
 
 export const name = 'fleet-workflow-tools'
 export const inject = ['tools', 'subprocess']
@@ -39,6 +39,14 @@ function scopeFor(agent: Agent | undefined, concreteAgent: string) {
   const identity = fleetRunAdmission(session.ownEvents())?.identity
   if (identity?.deploymentId !== concreteAgent) return undefined
   return fleetTaskScope(identity.taskScope?.workflow, identity.taskScope?.tracker, concreteAgent)
+}
+
+function creationScopeFor(agent: Agent | undefined, concreteAgent: string) {
+  const session = agent?.session
+  if (!session || !/^fleet-run-[a-f0-9]{64}$/.test(session.id)) return undefined
+  const identity = fleetRunAdmission(session.ownEvents())?.identity
+  if (identity?.deploymentId !== concreteAgent || identity.taskScope !== undefined) return undefined
+  return fleetCreationScope(identity.creationScope, concreteAgent)
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -170,6 +178,72 @@ export function apply(ctx: Context) {
 
   const readContext = (scope: FleetTaskScope, signal: AbortSignal) =>
     execute([trackerProgram, 'sdlc', 'context', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
+
+  ctx.tools.register(defineTool({
+    name: 'project_creation',
+    description: 'Read and prepare the original Project Creation card for this Fleet turn. The tool selects the admitted task automatically. Use read, draft_schema, save_draft, preview, review, material and download. Tracker enforces the current profession, mode and owner permissions. Approval, resource creation and final acceptance belong to the human owner.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['read', 'draft_schema', 'save_draft', 'preview', 'review', 'material', 'download'] },
+      document: { type: 'string', description: 'Complete JSON command from the current draft schema or review contract, with its original expected revision.' },
+      operation_id: { type: 'string', description: 'Original material operation UUID for material or download.' },
+      file_name: { type: 'string', description: 'Original file name for material or download.' },
+      content: { type: 'string', description: 'Complete UTF-8 material content for upload. Reuse the same bytes and operation ID on retry.' },
+      sha256: { type: 'string', description: 'Exact SHA-256 from the material source receipt for download.' },
+    },
+    output,
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const scope = creationScopeFor(exec.agent, FLEET_AGENT_ID)
+      if (scope === undefined) throw new Error('No Fleet Project Creation card for this run')
+      const command = [trackerProgram, 'project', 'creation', '--task', scope.task_id]
+      if (args.action === 'read' || args.action === 'preview' || args.action === 'draft_schema') {
+        return execute([...command, args.action === 'draft_schema' ? 'draft-schema' : args.action], trackerEnv, undefined, exec.signal)
+      }
+      if (args.action === 'save_draft' || args.action === 'review') {
+        if (typeof args.document !== 'string') throw new Error('Use the complete JSON command from the current Tracker schema')
+        object(args.document)
+        return withArtifactFile('command.json', async file => {
+          await writeFile(file, args.document!, 'utf8')
+          return execute([...command, args.action === 'save_draft' ? 'save-draft' : 'review', '--input', file], trackerEnv, undefined, exec.signal)
+        })
+      }
+      const operation = args.operation_id
+      const name = args.file_name
+      if (!operation || !uuidPattern.test(operation) || operation === '00000000-0000-0000-0000-000000000000'
+        || !name || name === '.' || name === '..' || /[\\/\p{Cc}]/u.test(name)) {
+        throw new Error('Use the original material operation ID and a file name without path separators')
+      }
+      if (args.action === 'material') {
+        if (typeof args.content !== 'string') throw new Error('Material content is required')
+        return withArtifactFile(name, async file => {
+          await writeFile(file, args.content!, 'utf8')
+          return execute([...command, 'material', '--file', file, '--operation-id', operation], trackerEnv, undefined, exec.signal)
+        })
+      }
+      if (args.action !== 'download' || !args.sha256 || !sha256Pattern.test(args.sha256)) {
+        throw new Error('Use the exact original material SHA-256')
+      }
+      const directory = await mkdtemp('/workspace/.pdlc-creation-material-')
+      const file = join(directory, name)
+      let saved = false
+      try {
+        const result = await execute([...command, 'download', '--operation-id', operation, '--sha256', args.sha256, '--out', file], trackerEnv, undefined, exec.signal)
+        if (result.exit_code !== 0) return result
+        const receipt = object(result.output)
+        const material = await stat(file)
+        if (receipt.path !== file || receipt.sha256 !== args.sha256 || receipt.size_bytes !== material.size || !material.isFile()) {
+          throw new Error('Tracker material download receipt does not match the saved file')
+        }
+        saved = true
+        return result
+      } finally {
+        if (!saved) {
+          await rm(file, { force: true })
+          await rmdir(directory)
+        }
+      }
+    },
+  }), { when: ({ agent }: ToolActivationContext) => creationScopeFor(agent, FLEET_AGENT_ID) !== undefined })
 
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
