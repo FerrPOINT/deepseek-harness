@@ -557,7 +557,7 @@ export function apply(ctx: Context) {
       query: { type: 'string', description: 'Focused query for project_experience in the current assignment.' },
       document: { type: 'string', description: 'JSON request body as a string. For start use only {"idempotency_key":"<stable key>"}. The tool adds the current assignment fence. Use complete for PM and propose_result for a technical result.' },
       revision: { type: 'integer', description: 'Exact requirements or decomposition revision to read.' },
-      operation_key: { type: 'string', description: 'Original key for completion_operation or decomposition_operation.' },
+      operation_key: { type: 'string', description: 'Original key for completion_operation (PM completion or canonical delivery-result:<assignment UUID>) or decomposition_operation. Use read_completion only for PM.' },
       artifact_reference: { type: 'string', description: 'Tracker attachment reference from the accepted result or the upload receipt.' },
       artifact_sha256: { type: 'string', description: 'SHA-256 from the same Tracker attachment receipt.' },
       file_name: { type: 'string', description: 'File name for upload_artifact, such as analysis.md.' },
@@ -573,8 +573,21 @@ export function apply(ctx: Context) {
       if (args.action === 'save_decomposition') return saveDecomposition(scope, args.document, exec.signal)
       if (args.action === 'read_completion') return readCompletion(scope, undefined, exec.signal)
       if (args.action === 'completion_operation') {
-        if (!args.operation_key?.trim()) throw new Error('Use the original PM completion key')
-        return readCompletion(scope, args.operation_key, exec.signal)
+        if (!args.operation_key?.trim()) throw new Error('Use the original completion or delivery result key')
+        if (!args.operation_key.startsWith('delivery-result:')) return readCompletion(scope, args.operation_key, exec.signal)
+        if (args.operation_key !== `delivery-result:${scope.tracker.assignment_id}`) {
+          throw new Error('Delivery result key does not match the assigned execution')
+        }
+        const saved = await execute([trackerProgram, 'sdlc', 'result', 'operation', '--task', scope.tracker.task_id,
+          `--key=${args.operation_key}`], trackerEnv, undefined, exec.signal)
+        if (saved.exit_code !== 0) return saved
+        const receipt = object(saved.output)
+        const { task_id, assignment_id, execution_id, agent_id, machine_subject } = scope.tracker
+        if (receipt.task_id !== task_id || receipt.assignment_id !== assignment_id || receipt.execution_id !== execution_id
+          || receipt.agent_id !== agent_id || receipt.producer_subject !== machine_subject) {
+          throw new Error('Tracker delivery proposal does not match the assigned execution')
+        }
+        return saved
       }
       const task = ['--task', scope.tracker.task_id]
       if (args.action === 'project_experience') {
