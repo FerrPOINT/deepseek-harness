@@ -279,12 +279,31 @@ export async function executeForgeWorkspace(
   const cli = (options: string[], input?: string) => execute([forge, '--output', 'json', ...options], forgeEnv, input, signal)
   const found = await readAssignedForgeWorkspace(taskSource, scope, cli)
   if ('failure' in found) return found.failure
-  const { workspace, repository: repositoryId, details, card, response, trackerArgs } = found
+  const { workspace, repository: repositoryId, details, card, trackerArgs } = found
   const workspaceRoot = posix.join('/workspace', workspace)
   const session = checkSession(details, scope, workspace, taskSource, context.stage)
   const workspaceCli = (action: string, options: string[] = []) =>
     cli(['dev-workspace', action, '--workspace', workspace, ...options])
-  if (args.action === 'workspace') return response
+  if (args.action === 'workspace' || args.action === 'profiles') {
+    const repository = await cli(['repository', 'get', '--id', repositoryId])
+    if (repository.exit_code !== 0) return repository
+    const metadata = record(JSON.parse(repository.output))
+    const namespace = record(metadata.namespace)
+    const assignedNamespace = record(taskSource.namespace)
+    const instance = string(taskSource.forge_instance_id, uuid, 'Tracker returned no assigned Forge instance')
+    if (metadata.id !== repositoryId || metadata.forge_instance_id !== instance
+      || namespace.namespace_id !== assignedNamespace.namespace_id
+      || namespace.registry_instance_id !== assignedNamespace.registry_instance_id) {
+      throw new Error('Forge repository differs from the Tracker source binding')
+    }
+    if (args.action === 'workspace') {
+      return { exit_code: 0, output: JSON.stringify({ ...details, forge_instance_id: metadata.forge_instance_id }) }
+    }
+    const selected = await readAssignedForgeProfile(card, repositoryId, cli)
+    if ('failure' in selected) return selected.failure
+    return { exit_code: 0, output: JSON.stringify({ ...selected.profile, development_workspace_id: workspace,
+      forge_instance_id: metadata.forge_instance_id }) }
+  }
 
   if (args.action === 'operation' || args.action === 'wait' || args.action === 'publication') {
     const id = string(args.operation_id, uuid, 'Use the original Forge operation UUID')
@@ -400,7 +419,6 @@ export async function executeForgeWorkspace(
   const selected = await readAssignedForgeProfile(card, repositoryId, cli)
   if ('failure' in selected) return selected.failure
   const { profile } = selected
-  if (args.action === 'profiles') return { exit_code: 0, output: JSON.stringify(profile) }
   const source = list(profile.repositories).find(item => item.repository_id === repositoryId)
   if (!source) throw new Error('Forge profile has no candidate repository')
   const remote = new URL(String(source.clone_url))

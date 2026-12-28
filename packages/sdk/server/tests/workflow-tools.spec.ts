@@ -400,7 +400,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
 
   const parentContext = { ...architecture, parent_decomposition: { analysis_artifact: saved.artifact.receipt } }
   text.mockReturnValueOnce(response(parentContext)).mockReturnValueOnce(response({}))
-  spawn.mockClear().mockImplementationOnce(originalSpawn).mockImplementationOnce(spec => {
+  spawn.mockClear().mockImplementationOnce(originalSpawn).mockImplementationOnce((spec) => {
     temporaryFile = spec.argv.at(-1)!
     expect(spec.argv.slice(0, -1)).toEqual(['/usr/local/bin/task-tracker', 'attachment', 'download', artifactId,
       '--source-task', scope.tracker.task_id, '--out'])
@@ -486,6 +486,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const forgeTrackerInstance = '44444444-2222-4333-8444-555555555555'
   const workspace = '22222222-2222-4333-8444-555555555555'
   const repository = '33333333-2222-4333-8444-555555555555'
+  const forgeInstance = '55555555-2222-4333-8444-555555555555'
   const developer = { ...scope, tracker: { ...scope.tracker, forge_session_id: forgeSession } }
   const developerContext = {
     stage: 'Development', status: 'InProgress', root_task_id: scope.tracker.task_id,
@@ -493,6 +494,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     source_binding: {
       task_id: scope.tracker.task_id, root_task_id: scope.tracker.task_id, project_id: scope.tracker.project_id,
       tracker_instance_id: scope.tracker.tracker_instance_id, development_workspace_id: workspace, repository_id: repository,
+      forge_instance_id: forgeInstance, namespace,
       candidate_ref: `refs/heads/sdlc/${scope.tracker.task_id}`, base_ref: 'refs/heads/main', source_hash: 'b'.repeat(64),
     },
   }
@@ -515,16 +517,28 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   expect(spawn).toHaveBeenCalledTimes(2)
 
   const developerProfile = { id: profileTarget, profile_hash: profileHash, repository_id: repository, profile: { checks: ['build'] } }
+  const developerRepository = { id: repository, namespace, forge_instance_id: forgeInstance }
   const developerProfileDetails = { ...forgeDetails, workspace: { ...forgeDetails.workspace,
     project_id: profileProject, catalog_target_id: profileTarget, profile_hash: profileHash } }
   text.mockReturnValueOnce(response(developerContext)).mockReturnValueOnce(response(developerProfileDetails))
+    .mockReturnValueOnce(response(developerRepository))
     .mockReturnValueOnce(response({ items: [developerProfile] }))
   await expect(forge.tool.execute({ action: 'profiles' }, run(true, developer)))
-    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(developerProfile) })
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ ...developerProfile, development_workspace_id: workspace,
+      forge_instance_id: forgeInstance }) })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'profiles', '--project', profileProject],
     env: { CICD_API_TOKEN: forgeToken },
   }))
+
+  text.mockReturnValueOnce(response(developerContext)).mockReturnValueOnce(response(forgeDetails))
+    .mockReturnValueOnce(response(developerRepository))
+  await expect(forge.tool.execute({ action: 'workspace' }, run(true, developer)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ ...forgeDetails, forge_instance_id: forgeInstance }) })
+  text.mockReturnValueOnce(response(developerContext)).mockReturnValueOnce(response(developerProfileDetails))
+    .mockReturnValueOnce(response({ ...developerRepository, forge_instance_id: repository }))
+  await expect(forge.tool.execute({ action: 'profiles' }, run(true, developer)))
+    .rejects.toThrow('Forge repository differs from the Tracker source binding')
 
   const mismatchedForgeSource = { ...forgeDetails, session: { ...forgeDetails.session, machine_assignment: {
     ...forgeDetails.session.machine_assignment, source: { ...developerContext.source_binding, tracker_instance_id: forgeTrackerInstance },
