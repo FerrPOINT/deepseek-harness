@@ -428,7 +428,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
       agent_id: agentId, assignment_version: 7 },
   }
   spawn.mockClear()
-  await expect(tracker.tool.execute({ action: 'completion_operation' }, run(true))).rejects.toThrow('original PM completion key')
+  await expect(tracker.tool.execute({ action: 'completion_operation' }, run(true))).rejects.toThrow('original completion or delivery result key')
   expect(spawn).not.toHaveBeenCalled()
   const original = { idempotency_key: completion.idempotency_key, result: completion }
   text.mockReturnValueOnce({ text: JSON.stringify(original), lossy: false })
@@ -438,6 +438,27 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     argv: ['/usr/local/bin/task-tracker', 'sdlc', 'pm', 'completion', 'operation', '--task', scope.tracker.task_id, '--key=pm-finish'],
     env: { TASKTRACKER_TOKEN: trackerToken },
   }))
+
+  const deliveryKey = `delivery-result:${scope.tracker.assignment_id}`
+  const deliveryReceipt = {
+    task_id: scope.tracker.task_id, assignment_id: scope.tracker.assignment_id,
+    execution_id: scope.tracker.execution_id, agent_id: scope.tracker.agent_id,
+    producer_subject: scope.tracker.machine_subject,
+  }
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ action: 'completion_operation', operation_key: 'delivery-result:foreign' }, run(true)))
+    .rejects.toThrow('assigned execution')
+  expect(spawn).not.toHaveBeenCalled()
+  text.mockReturnValueOnce({ text: JSON.stringify(deliveryReceipt), lossy: false })
+  await expect(tracker.tool.execute({ action: 'completion_operation', operation_key: deliveryKey }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(deliveryReceipt) })
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    argv: ['/usr/local/bin/task-tracker', 'sdlc', 'result', 'operation', '--task', scope.tracker.task_id, `--key=${deliveryKey}`],
+    env: { TASKTRACKER_TOKEN: trackerToken },
+  }))
+  text.mockReturnValueOnce({ text: JSON.stringify({ ...deliveryReceipt, producer_subject: 'foreign' }), lossy: false })
+  await expect(tracker.tool.execute({ action: 'completion_operation', operation_key: deliveryKey }, run(true)))
+    .rejects.toThrow('assigned execution')
 
   const savedCompletion = { current: completion }
   text.mockReturnValueOnce({ text: JSON.stringify(savedCompletion), lossy: false })
