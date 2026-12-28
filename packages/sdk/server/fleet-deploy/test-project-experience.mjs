@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const modulePath = process.argv[2]
+assert.ok(modulePath, 'Pass the compiled fleet/workflow-tools.mjs artifact')
+const { apply } = await import(pathToFileURL(resolve(modulePath)).href)
+const deploymentId = '8ce88a09-7515-41fa-9c73-c80976e8843d'
+const taskId = 'b7617b73-7856-41cb-92c7-174a35d6fee3'
+const endpoint = 'http://agentmemory.agentmemory.svc.cluster.local:3113/memory'
+const token = 'synthetic-tracker-credential'
+process.env.FLEET_AGENT_ID = deploymentId
+process.env.TASKTRACKER_TOKEN = token
+process.env.PROJECT_WORKFLOW_API_TOKEN = 'synthetic-workflow-credential'
+process.env.PDLC_AGENTMEMORY_URL = endpoint
+delete process.env.CICD_API_TOKEN
+delete process.env.WIKI_TOKEN
+
+const registrations = new Map()
+const calls = []
+apply({
+  tools: { register: (tool, options) => registrations.set(tool.name, { tool, options }) },
+  subprocess: {
+    spawn(spec) {
+      calls.push(spec)
+      return {
+        done: Promise.resolve({ exitCode: 0 }),
+        collected: { stdout: { readFrom: () => ({ text: `result ${token}`, lossy: false }) } },
+      }
+    },
+  },
+})
+
+const { tool, options } = registrations.get('task_tracker')
+const execution = {
+  signal: new AbortController().signal,
+  agent: {
+    session: {
+      id: `fleet-run-${'a'.repeat(64)}`,
+      ownEvents: () => [{
+        type: 'agent/inbox/spliced',
+        data: {
+          target: 'next-turn',
+          inserted: [{ source: { fleetRun: {
+            deploymentId,
+            taskScope: {
+              workflow: 'SDLC-1',
+              tracker: {
+                task_id: taskId,
+                project_id: '253ca808-c99e-44a7-9425-51f9949aa1c5',
+                agent_id: deploymentId,
+                assignment_id: 'f4c33541-b411-4fa2-a7f6-6a028734c216',
+                execution_id: '9e16796d-5616-4e8d-a5a2-f1b1c53647de',
+                machine_subject: '0da4ce08-9151-45f2-9dd4-3a5dbf749581',
+                tracker_instance_id: 'tracker-fixture',
+                assignment_version: 1,
+              },
+            },
+          } } }],
+        },
+      }],
+    },
+  },
+}
+assert.equal(options.when(execution), true)
+const query = 'GET /echo value Unicode'
+assert.deepEqual(await tool.execute({ action: 'project_experience', query }, execution),
+  { exit_code: 0, output: 'result [credential]' })
+assert.deepEqual(calls[0].argv,
+  ['/usr/local/bin/task-tracker', 'sdlc', 'project-experience', '--task', taskId, `--query=${query}`])
+assert.deepEqual(calls[0].env, { TASKTRACKER_TOKEN: token, PDLC_AGENTMEMORY_URL: endpoint })
+assert.equal(options.when({ agent: undefined }), false)
+await assert.rejects(tool.execute({ action: 'project_experience', query }, { signal: execution.signal }))
+await assert.rejects(tool.execute({ action: 'project_experience', query: ' ' }, execution))
+await tool.execute({ action: 'project_experience', query, task_id: 'another-task' }, execution)
+assert.deepEqual(calls[1].argv, calls[0].argv)
+delete process.env.PDLC_AGENTMEMORY_URL
+await assert.rejects(tool.execute({ action: 'project_experience', query }, execution))
+assert.equal(calls.length, 2)
+console.log('Native Tracker project experience: task scope, credential custody, validation and redaction passed')
