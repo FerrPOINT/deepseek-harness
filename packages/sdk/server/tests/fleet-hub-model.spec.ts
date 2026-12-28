@@ -70,7 +70,7 @@ it('uses Fleet immutable inference custody and returns a pi-compatible completio
     return Response.json(completion)
   })
   const transport = createHubModelTransport(descriptor, { generation, token })
-  const duringStep = transport.fetch(request, agent(), boundary)
+  const duringStep = transport.fetch(request, agent(), boundary, () => {})
   const response = await duringStep(sdkRequest())
   expect(response.headers.get('content-type')).toBe('text/event-stream')
   const [data, end] = (await response.text()).trim().split('\n\n')
@@ -85,7 +85,7 @@ it('uses Fleet immutable inference custody and returns a pi-compatible completio
   })
   await duringStep(sdkRequest())
   await duringStep(sdkRequest('revised input'))
-  await transport.fetch(request, agent(), { ...boundary, lastStepStartSeq: 7 })(sdkRequest())
+  await transport.fetch(request, agent(), { ...boundary, lastStepStartSeq: 7 }, () => {})(sdkRequest())
   expect(calls[0]).toMatchObject({
     request_id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
     native_run_id: nativeRun, invocation: { model: descriptor.model, stream: false },
@@ -108,12 +108,12 @@ it('rejects unauthorized and changed identities before HTTP and reports a safe c
   const transport = createHubModelTransport(descriptor, { generation, token })
   expect(() => createHubModelTransport({ ...descriptor, hubCallbackOrigin: 'https://unrelated@fleet.example.test' },
     { generation, token })).toThrow()
-  expect(() => transport.fetch(request, agent({ ...admission, revision: 'e'.repeat(64) }), boundary)).toThrow()
-  expect(() => transport.fetch(request, agent({ ...admission, sessionId: 'ordinary' }), boundary)).toThrow()
-  expect(() => transport.fetch({ ...request, sessionId: nativeRun + 'other' }, agent(), boundary)).toThrow()
-  expect(() => transport.fetch(request, undefined, boundary)).toThrow()
-  expect(() => transport.fetch(request, agent(), { ...boundary, openTurnStartSeq: null })).toThrow()
-  const bound = transport.fetch(request, agent(), boundary)
+  expect(() => transport.fetch(request, agent({ ...admission, revision: 'e'.repeat(64) }), boundary, () => {})).toThrow()
+  expect(() => transport.fetch(request, agent({ ...admission, sessionId: 'ordinary' }), boundary, () => {})).toThrow()
+  expect(() => transport.fetch({ ...request, sessionId: nativeRun + 'other' }, agent(), boundary, () => {})).toThrow()
+  expect(() => transport.fetch(request, undefined, boundary, () => {})).toThrow()
+  expect(() => transport.fetch(request, agent(), { ...boundary, openTurnStartSeq: null }, () => {})).toThrow()
+  const bound = transport.fetch(request, agent(), boundary, () => {})
   await expect(bound(new Request('https://unrelated.example.test', { method: 'POST' }))).rejects.toThrow()
   await expect(bound(sdkRequest('fixture', { store: true }))).rejects.toThrow()
   await expect(bound(sdkRequest('fixture', { messages: [
@@ -134,11 +134,11 @@ it('gives an admitted ordinary chat on a research deployment access to its signe
   const transport = createHubModelTransport(descriptor, { generation, token })
   const sessionId = `fleet:${researchId}:${deploymentId}`
   const chat = { ...admission, sessionId }
-  expect(() => transport.fetch(request, agent({ ...chat, sessionId: `fleet:${researchId}:${generation}` }), boundary)).toThrow()
-  expect(() => transport.fetch(request, agent({ ...chat, sessionId: `${sessionId}:extra` }), boundary)).toThrow()
-  expect(() => transport.fetch(request, agent({ ...chat, taskScope: {} }), boundary)).toThrow()
+  expect(() => transport.fetch(request, agent({ ...chat, sessionId: `fleet:${researchId}:${generation}` }), boundary, () => {})).toThrow()
+  expect(() => transport.fetch(request, agent({ ...chat, sessionId: `${sessionId}:extra` }), boundary, () => {})).toThrow()
+  expect(() => transport.fetch(request, agent({ ...chat, taskScope: {} }), boundary, () => {})).toThrow()
   expect(fetch).not.toHaveBeenCalled()
-  const reply = await transport.fetch(request, agent(chat), boundary)(sdkRequest())
+  const reply = await transport.fetch(request, agent(chat), boundary, () => {})(sdkRequest())
   expect(await reply.text()).toContain('Ordinary reply')
   expect(fetch).toHaveBeenCalledOnce()
 
@@ -163,4 +163,94 @@ it('gives an admitted ordinary chat on a research deployment access to its signe
   await expect(tool.execute({}, { agent: agent(chat), signal: new AbortController().signal }))
     .rejects.toThrow('No Fleet research run for this session')
   expect(spawn).toHaveBeenCalledOnce()
+})
+
+
+it('reads an active original call after interruption and reports verified transport progress', async () => {
+  const progress = vi.fn()
+  const methods: string[] = []
+  let original: { request_id: string; native_run_id: string }
+  vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+    methods.push(init.method!)
+    expect(new Headers(init.headers).get('X-Fleet-Hub-Callback')).toBe(token)
+    if (init.method === 'POST') {
+      original = JSON.parse(String(init.body))
+      throw new TypeError('transport interrupted')
+    }
+    expect(input).toContain(`/hub-calls/${original.request_id}?native_run_id=${nativeRun}`)
+    expect(init.body).toBeUndefined()
+    if (methods.length === 2) return Response.json({ error: {
+      request_id: original.request_id, code: 'request_in_progress', message: 'Provider still processing',
+    } }, { status: 409 })
+    return Response.json(completion)
+  })
+  const bound = createHubModelTransport(descriptor, { generation, token }).fetch(request, agent(), boundary, progress)
+  expect(await (await bound(sdkRequest())).text()).toContain('data: [DONE]')
+  expect(methods).toEqual(['POST', 'GET', 'GET'])
+  expect(progress).toHaveBeenCalledOnce()
+})
+
+it('stops on an unknown original result and does not create a replacement call', async () => {
+  const progress = vi.fn()
+  const methods: string[] = []
+  let id: string
+  vi.stubGlobal('fetch', async (_input: string, init: RequestInit) => {
+    methods.push(init.method!)
+    if (init.method === 'POST') id = JSON.parse(String(init.body)).request_id
+    return Response.json({ error: { request_id: id, message: token,
+      code: init.method === 'POST' ? 'request_in_progress' : 'request_unknown',
+    } }, { status: 409 })
+  })
+  const bound = createHubModelTransport(descriptor, { generation, token }).fetch(request, agent(), boundary, progress)
+  const result = await bound(sdkRequest())
+  expect(result.status).toBe(409)
+  const body = await result.text()
+  expect(body).toContain('original request requires reconciliation')
+  expect(body).not.toContain(token)
+  expect(methods).toEqual(['POST', 'GET'])
+  expect(progress).toHaveBeenCalledOnce()
+})
+
+it('does not trust a conflicting original identity or keep polling after cancellation', async () => {
+  const progress = vi.fn()
+  const transport = createHubModelTransport(descriptor, { generation, token })
+  const mismatched = vi.fn(async () => Response.json({ error: {
+    request_id: deploymentId, code: 'request_in_progress', message: 'foreign call',
+  } }, { status: 409 }))
+  vi.stubGlobal('fetch', mismatched)
+  expect((await transport.fetch(request, agent(), boundary, progress)(sdkRequest())).status).toBe(409)
+  expect(mismatched).toHaveBeenCalledOnce()
+  expect(progress).not.toHaveBeenCalled()
+  const abort = new AbortController()
+  const pending = vi.fn(async (_input: string, init: RequestInit) => Response.json({ error: {
+    request_id: JSON.parse(String(init.body)).request_id, code: 'request_in_progress', message: 'pending',
+  } }, { status: 409 }))
+  vi.stubGlobal('fetch', pending)
+  const bound = transport.fetch(request, agent(), boundary, () => abort.abort())
+  await expect(bound(new Request(sdkRequest(), { signal: abort.signal }))).rejects.toThrow()
+  expect(pending).toHaveBeenCalledOnce()
+})
+
+
+it('resubmits only the exact intent after verified absence and never after confirmed admission', async () => {
+  const progress = vi.fn()
+  const methods: string[] = []
+  const posts: string[] = []
+  let id: string
+  vi.stubGlobal('fetch', async (_input: string, init: RequestInit) => {
+    methods.push(init.method!)
+    if (init.method === 'POST') {
+      posts.push(String(init.body))
+      id = JSON.parse(posts[0]!).request_id
+      if (posts.length === 1) return new Response(null, { status: 503 })
+      return Response.json({ error: { request_id: id, code: 'request_in_progress', message: 'pending' } }, { status: 409 })
+    }
+    return Response.json({ error: { request_id: id, code: 'not_found', message: 'absent' } }, { status: 404 })
+  })
+  const bound = createHubModelTransport(descriptor, { generation, token }).fetch(request, agent(), boundary, progress)
+  const result = await bound(sdkRequest())
+  expect(result.status).toBe(404)
+  expect(methods).toEqual(['POST', 'GET', 'POST', 'GET'])
+  expect(posts[0]).toBe(posts[1])
+  expect(progress).toHaveBeenCalledOnce()
 })
