@@ -9,7 +9,7 @@ import type { ToolActivationContext, ToolRunContext } from '@deepseek-ai/dsh-too
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { deliveryActions, executeForgeDelivery } from './forge-delivery.mjs'
 import { executeForgeReview, reviewActions } from './forge-review.mjs'
-import { executeForgeWorkspace, forgeActions } from './forge-workspace.mjs'
+import { executeForgeWorkspace, forgeActions, readAssignedForgeProfile, readAssignedForgeWorkspace } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 import { fleetRunAdmission, fleetTaskScope } from './task-scope.mjs'
 
@@ -173,9 +173,9 @@ export function apply(ctx: Context) {
 
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
-    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context before requesting tree or blob by its exact commit.',
+    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context before requesting tree or blob by its exact commit. Use profiles to read the selected published workspace profile for this assignment.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['context', 'tree', 'blob'] },
+      action: { type: 'string', required: true, enum: ['context', 'tree', 'blob', 'profiles'] },
       commit: { type: 'string', description: 'Exact base commit returned by context.' },
       path: { type: 'string', description: 'Relative repository path, required for blob and optional for tree.' },
       offset: { type: 'integer', description: 'Zero-based tree item offset.' },
@@ -195,6 +195,15 @@ export function apply(ctx: Context) {
         || !isObject(binding.namespace) || typeof binding.repository_id !== 'string' || !uuidPattern.test(binding.repository_id)
         || typeof binding.base_ref !== 'string' || !binding.base_ref.startsWith('refs/heads/')) {
         throw new Error('Tracker returned no verified repository for this assignment')
+      }
+      if (args.action === 'profiles') {
+        const cli = (options: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', ...options],
+          { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
+        const found = await readAssignedForgeWorkspace(binding, scope, cli)
+        if ('failure' in found) return found.failure
+        const selected = await readAssignedForgeProfile(found.card, found.repository, cli)
+        if ('failure' in selected) return selected.failure
+        return { exit_code: 0, output: JSON.stringify(selected.profile) }
       }
       const cli = (arguments_: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', ...arguments_],
         { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
