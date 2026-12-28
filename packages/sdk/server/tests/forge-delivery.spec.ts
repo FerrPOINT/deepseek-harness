@@ -47,9 +47,10 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   let mergeBase = head
   let prStatus = 'merged'
   let operations: object[] = []
+  let component: Record<string, unknown> | undefined
   const pull = () => ({ id: pr, repository_id: repository, number: 2, status: prStatus,
     target_branch: 'main', merge_commit_sha: prStatus === 'merged' ? mergedHead : null })
-  const forge = vi.fn(async (options: string[]) => {
+  const forge = vi.fn(async (options: string[], input?: string) => {
     switch (options[1]) {
       case 'show':
         if (options[0] === 'pipeline') return respond({ pipeline: { id: pipeline, project_id: project, git_ref: head, status: 'success' },
@@ -61,7 +62,8 @@ it('submits only the accepted immutable publication for the active DevOps sessio
         return options[0] === 'repository'
           ? respond({ id: repository, public_name: repoName })
           : { exit_code: 5, output: 'The DevOps assignment cannot read a PR through the repository route.' }
-      case 'list': return respond([{ id: project, purpose: 'stand', url: 'http://app.namespace.svc.cluster.local:8080',
+      case 'update': return respond(JSON.parse(input!))
+      case 'list': return respond(component ? [component] : [{ id: project, purpose: 'stand', url: 'http://app.namespace.svc.cluster.local:8080',
         kubernetes_target: { cluster: 'cluster', namespace: 'namespace', release: 'app' } }])
       case 'tree': return respond({ items: [{ path: 'README.md' }] })
       case 'blob': return respond({ content: 'deployment instructions' })
@@ -148,7 +150,16 @@ it('submits only the accepted immutable publication for the active DevOps sessio
   expect(forge.mock.calls.some(([options]) => options[1] === 'check')).toBe(true)
   await expect(run({ action: 'reconcile', operation_id: operation })).resolves.toEqual(respond(receipt))
   expect(forge).toHaveBeenLastCalledWith(['dev-workspace', 'operation', '--workspace', workspace, '--operation-id', operation])
-  const fetchStand = vi.fn(async () => new Response('{"error":"not_found"}', { status: 404, headers: { 'content-type': 'application/json' } }))
+  const componentId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const binding = { stand_environment_id: project, cluster: 'cluster', namespace: 'namespace', release: 'forge-bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb' }
+  const target = { ...binding, health_service: { name: `${binding.release}-api`, port: 8081 } }
+  component = { id: componentId, purpose: 'stand_component', stand_binding: binding, kubernetes_target: target }
+  await expect(run({ action: 'configure_environment', environment_id: project, document: JSON.stringify(target) })).rejects.toThrow('assigned repository')
+  await expect(run({ action: 'configure_environment', environment_id: componentId, document: JSON.stringify({ ...target, release: 'other' }) })).rejects.toThrow('registered physical stand')
+  await expect(run({ action: 'configure_environment', environment_id: componentId, document: JSON.stringify(target) })).resolves.toEqual(respond(target))
+  expect(forge).toHaveBeenLastCalledWith(['environment', 'update', '--id', componentId, '--kubernetes-target-file', '-'], JSON.stringify(target))
+  component = undefined
+  const fetchStand = vi.fn(async (_url: URL) => new Response('{"error":"not_found"}', { status: 404, headers: { 'content-type': 'application/json' } }))
   vi.stubGlobal('fetch', fetchStand)
   try {
     const request = { action: 'runtime_get', operation_id: operation, path: '/not-found' } as const
@@ -171,9 +182,14 @@ it('submits only the accepted immutable publication for the active DevOps sessio
     expect(observed).toMatchObject({ status: 200, body: asset.slice(0, 32 * 1024), body_bytes: asset.length,
       body_truncated: true, body_sha256: createHash('sha256').update(asset).digest('hex') })
     await expect(run({ action: 'reconcile', operation_id: operation })).rejects.toThrow('accepted deployment')
+    component = { id: componentId, purpose: 'stand_component', stand_binding: binding, kubernetes_target: target }
+    receipt.result.deploymentObservation.receipt.release = binding.release
+    await expect(run(request)).resolves.toEqual(expect.objectContaining({ exit_code: 0 }))
+    const componentUrl = fetchStand.mock.calls.at(-1)?.[0] as unknown as URL
+    expect(String(componentUrl)).toBe(`http://${binding.release}-api.namespace.svc.cluster.local:8081/not-found`)
     receipt.actor_id = project
     await expect(run(request)).rejects.toThrow('accepted deployment')
-    expect(fetchStand).toHaveBeenCalledTimes(2)
+    expect(fetchStand).toHaveBeenCalledTimes(3)
   } finally {
     vi.unstubAllGlobals()
   }
