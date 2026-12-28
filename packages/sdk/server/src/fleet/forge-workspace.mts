@@ -8,10 +8,10 @@ import type { FleetTaskScope } from './task-scope.mjs'
 export type CommandResult = { exit_code: number; output: string }
 type Execute = (argv: string[], env: SubprocessSpawnSpec['env'], input: string | undefined, signal: AbortSignal) =>
 Promise<CommandResult>
-type ForgeAction = 'workspace' | 'profiles' | 'remote_head' | 'push' | 'prepare' | 'check' | 'operation' | 'wait' | 'publication'
+type ForgeAction = 'workspace' | 'profiles' | 'environments' | 'remote_head' | 'push' | 'prepare' | 'check' | 'operation' | 'wait' | 'publication'
   | 'pull_requests' | 'create_pr'
 export const forgeActions: readonly ForgeAction[] = [
-  'workspace', 'profiles', 'remote_head', 'push', 'prepare', 'check', 'operation', 'wait', 'publication', 'pull_requests', 'create_pr',
+  'workspace', 'profiles', 'environments', 'remote_head', 'push', 'prepare', 'check', 'operation', 'wait', 'publication', 'pull_requests', 'create_pr',
 ]
 export type ForgeArgs = {
   action: ForgeAction
@@ -284,7 +284,7 @@ export async function executeForgeWorkspace(
   const session = checkSession(details, scope, workspace, taskSource, context.stage)
   const workspaceCli = (action: string, options: string[] = []) =>
     cli(['dev-workspace', action, '--workspace', workspace, ...options])
-  if (args.action === 'workspace' || args.action === 'profiles') {
+  if (args.action === 'workspace' || args.action === 'profiles' || args.action === 'environments') {
     const repository = await cli(['repository', 'get', '--id', repositoryId])
     if (repository.exit_code !== 0) return repository
     const metadata = record(JSON.parse(repository.output))
@@ -298,6 +298,9 @@ export async function executeForgeWorkspace(
     }
     if (args.action === 'workspace') {
       return { exit_code: 0, output: JSON.stringify({ ...details, forge_instance_id: metadata.forge_instance_id }) }
+    }
+    if (args.action === 'environments') {
+      return cli(['environment', 'list', '--project', string(card.project_id, uuid, 'Forge returned no workspace project')])
     }
     const selected = await readAssignedForgeProfile(card, repositoryId, cli)
     if ('failure' in selected) return selected.failure
