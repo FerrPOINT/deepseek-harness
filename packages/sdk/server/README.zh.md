@@ -88,7 +88,7 @@ Stdout 只承载 JSON-RPC 帧，客户端可以逐字节解析；诊断信息应
 
 服务器在 Session 的原生收件箱事件通过持久化检查点后确认接纳。后续读取仍然能看到该事件，包括输入已被领取或 SDK 进程重启后。重放已保存的回执不会发送新的输入，也不会重新打开 Session。Fleet 管理的 Session ID 使用保留前缀 `fleet-run-`。
 
-获准运行的 `project_workflow` 工具接受包含 `source`、`result` 和 `unresolved` 字段的报告对象。该工具在传递给已配置的 Workflow CLI 前对报告进行序列化。省略报告可读取当前阶段，只传入原始 `operation_key` 可读取该报告的回执。
+获准运行的 `project_workflow` 工具使用显式操作：`context` 读取当前阶段；`receipt` 根据原始 `operation_key` 读取回执；`report` 提交准确的阶段版本、操作键，以及具有五个必填同级字段的报告对象：`request`、`decisions`、`assumptions`、`unresolved`、`artifacts`。工具构建并序列化标准 PhaseReport，再传递给配置的 Workflow CLI。
 
 对 Forge 工具，Tracker 源绑定指定当前任务的工作区和仓库。Forge 工作区提供创建或读取关联拉取请求所需的 Tracker 命名空间 ID。开发和运维操作都根据当前任务及已保存的 Tracker 源绑定核验活动的 Forge Session。
 
