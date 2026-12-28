@@ -28,7 +28,7 @@ const reads = new Map([
   ['requirements', ['requirements']], ['discussion', ['discussion', 'read']], ['lifecycle', ['lifecycle']],
 ])
 const writes = new Map([
-  ['start', ['stage', 'start']], ['publish_question', ['question', 'publish']],
+  ['start', ['stage', 'start']], ['publish_question', ['question', 'publish']], ['cancel_question', ['question', 'cancel']],
   ['publish_requirements', ['revision', 'publish']], ['comment', ['discussion', 'publish']],
   ['complete', ['pm', 'completion', 'submit']], ['propose_result', ['result', 'propose']],
 ])
@@ -498,7 +498,26 @@ export function apply(ctx: Context) {
     const taskId = scope.tracker.task_id
     const current = await readContext(scope, signal)
     if (current.exit_code !== 0) return current
-    currentContext(current.output, scope)
+    const context = currentContext(current.output, scope)
+    const download = (extra: string[], expectedSize?: number) => withArtifactFile('attachment', async file => {
+      const downloaded = await execute([trackerProgram, 'attachment', 'download', id, ...extra, '--out', file],
+        trackerEnv, undefined, signal)
+      if (downloaded.exit_code !== 0) return downloaded
+      const size = (await stat(file)).size
+      if (!positiveInteger(size) || size > maxBytes || (expectedSize !== undefined && size !== expectedSize)) {
+        throw new Error('Tracker attachment size differs from its receipt or exceeds 128 KiB')
+      }
+      const bytes = await readFile(file, { signal })
+      if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('Tracker attachment checksum differs from its receipt')
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      return { exit_code: 0, output: redact(text) }
+    })
+    const parent = context.parent_decomposition
+    const parentAnalysis = isObject(parent) ? parent.analysis_artifact : undefined
+    if (isObject(parentAnalysis) && parentAnalysis.reference === reference) {
+      if (parentAnalysis.sha256 !== sha256) throw new Error('Tracker parent analysis receipt does not match the requested artifact')
+      return download(['--source-task', taskId])
+    }
     let offset = 0
     let total: number
     do {
@@ -522,16 +541,7 @@ export function apply(ctx: Context) {
           || !(contentType.startsWith('text/') || contentType === 'application/json')) {
           throw new Error('Read a UTF-8 Tracker attachment of up to 128 KiB')
         }
-        return withArtifactFile('attachment', async file => {
-          const downloaded = await execute([trackerProgram, 'attachment', 'download', id, '--out', file],
-            trackerEnv, undefined, signal)
-          if (downloaded.exit_code !== 0) return downloaded
-          if ((await stat(file)).size !== size) throw new Error('Tracker attachment size differs from its receipt')
-          const bytes = await readFile(file, { signal })
-          if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('Tracker attachment checksum differs from its receipt')
-          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-          return { exit_code: 0, output: redact(text) }
-        })
+        return download([], size)
       }
       total = page.total
       if (!attachments.length) break
@@ -563,9 +573,10 @@ export function apply(ctx: Context) {
           'read_decomposition', 'save_decomposition', 'decomposition_operation', 'decomposition_revision'] },
       query: { type: 'string', description: 'Focused query for project_experience in the current assignment.' },
       document: { type: 'string', description: 'JSON request body for writes other than start. For start omit document: the tool builds the key and fence from the current execution. Use complete for PM and propose_result for a technical result.' },
+      question_id: { type: 'string', description: 'Open clarification UUID from the current questions read for cancel_question; document contains expected_question_version and idempotency_key.' },
       revision: { type: 'integer', description: 'Exact requirements or decomposition revision to read.' },
       operation_key: { type: 'string', description: 'Original key for completion_operation (PM completion or canonical delivery-result:<assignment UUID>) or decomposition_operation. Use read_completion only for PM.' },
-      artifact_reference: { type: 'string', description: 'Tracker attachment reference from the accepted result or the upload receipt.' },
+      artifact_reference: { type: 'string', description: 'Tracker attachment reference from the accepted result, upload receipt, or exact context.parent_decomposition.analysis_artifact.' },
       artifact_sha256: { type: 'string', description: 'SHA-256 from the same Tracker attachment receipt.' },
       file_name: { type: 'string', description: 'File name for upload_artifact, such as analysis.md.' },
       content: { type: 'string', description: 'Complete text for upload_artifact. Use its saved artifact receipt in the technical result.' },
@@ -658,7 +669,12 @@ export function apply(ctx: Context) {
         body.fence = fence(scope)
       }
       if (args.action === 'complete') body.interaction_protocol = 'configured-cli-v1'
-      return execute([trackerProgram, 'sdlc', ...write, ...task, '--from-file', '-'],
+      const question = args.action === 'cancel_question' ? args.question_id : undefined
+      if (args.action === 'cancel_question' && (!question || !uuidPattern.test(question))) {
+        throw new Error('Use question_id from the current Tracker questions read')
+      }
+      const questionArgs = question ? ['--question-id', question] : []
+      return execute([trackerProgram, 'sdlc', ...write, ...task, ...questionArgs, '--from-file', '-'],
         trackerEnv, JSON.stringify(body), exec.signal)
     },
   }), { when })
