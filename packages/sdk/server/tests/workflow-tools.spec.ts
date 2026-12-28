@@ -254,14 +254,27 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     workflow_receipt: { reference: 'workflow-result', sha256: 'a'.repeat(64) },
     result: { role: 'analyst', analysis: { reference: 'analysis.md', sha256: 'b'.repeat(64) } },
   }
-  text.mockReturnValueOnce({ text: JSON.stringify(current), lossy: false })
-    .mockReturnValueOnce({ text: JSON.stringify(delivery), lossy: false })
+  const terminalRef = '6a1078de-7126-4c12-9fe5-d2c36d20bd9e'
+  const terminalReceipt = { reference: `workflow-configured-cli:${terminalRef}:42`, sha256: 'c'.repeat(64) }
+  const terminalHistory = { task: scope.workflow, assignment_ref: scope.tracker.assignment_id,
+    business_task_ref: scope.tracker.task_id, concrete_agent_ref: scope.tracker.agent_id, execution_ref: terminalRef,
+    status: 'done', records: [{ history_id: 42, result: { complete: true, execution_ref: terminalRef, workflow_receipt: terminalReceipt } }] }
+  text.mockReturnValueOnce(response(current)).mockReturnValueOnce(response(delivery))
+    .mockReturnValueOnce(response({ ...terminalHistory, status: 'active' }))
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ action: 'propose_result', document: JSON.stringify(proposal) }, run(true)))
+    .rejects.toThrow('Complete the current Workflow')
+  expect(spawn).toHaveBeenCalledTimes(3)
+  text.mockReturnValueOnce(response(current)).mockReturnValueOnce(response(delivery))
+    .mockReturnValueOnce(response(terminalHistory))
+  spawn.mockClear()
   await tracker.tool.execute({ action: 'propose_result', document: JSON.stringify(proposal) }, run(true))
+  expect(spawn.mock.calls[2][0].argv).toEqual(['/usr/local/bin/project-workflow', '--json', 'history', `--task=${scope.workflow}`, '--n=1'])
   const proposed = spawn.mock.lastCall as unknown as typeof start
   expect(proposed[0].argv).toEqual(['/usr/local/bin/task-tracker', 'sdlc', 'result', 'propose',
     '--task', scope.tracker.task_id, '--from-file', '-'])
   expect(JSON.parse(proposed[0].stdio.stdin.data)).toEqual({
-    ...proposal, fence: {
+    ...proposal, workflow_receipt: terminalReceipt, idempotency_key: `delivery-result:${scope.tracker.assignment_id}`, fence: {
       assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id,
       fencing_token: 7, lease_id: leaseId, expected_lease_version: 3,
     },
@@ -358,6 +371,40 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   })
   await expect(tracker.tool.execute(artifactRead, run(true))).rejects.toThrow('Tracker attachment checksum')
   expect(existsSync(dirname(temporaryFile))).toBe(false)
+
+  const parentContext = { ...architecture, parent_decomposition: { analysis_artifact: saved.artifact.receipt } }
+  text.mockReturnValueOnce(response(parentContext)).mockReturnValueOnce(response({}))
+  spawn.mockClear().mockImplementationOnce(originalSpawn).mockImplementationOnce(spec => {
+    temporaryFile = spec.argv.at(-1)!
+    expect(spec.argv.slice(0, -1)).toEqual(['/usr/local/bin/task-tracker', 'attachment', 'download', artifactId,
+      '--source-task', scope.tracker.task_id, '--out'])
+    writeFileSync(temporaryFile, artifact.content)
+    return originalSpawn(spec)
+  })
+  await expect(tracker.tool.execute(artifactRead, run(true))).resolves.toEqual({ exit_code: 0, output: artifact.content })
+  expect(spawn).toHaveBeenCalledTimes(2)
+  expect(existsSync(dirname(temporaryFile))).toBe(false)
+  text.mockReturnValueOnce(response(parentContext))
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ ...artifactRead, artifact_sha256: 'a'.repeat(64) }, run(true)))
+    .rejects.toThrow('Tracker parent analysis receipt')
+  expect(spawn).toHaveBeenCalledTimes(1)
+
+  const questionId = 'c0eb2b09-18fe-4772-ac1a-e2a65f464e2e'
+  const cancellation = { expected_question_version: 2, idempotency_key: 'cancel-existing-question' }
+  await tracker.tool.execute({ action: 'cancel_question', question_id: questionId,
+    document: JSON.stringify({ ...cancellation, fence: { agent_id: 'foreign' } }) }, run(true))
+  const cancel = spawn.mock.lastCall as unknown as typeof start
+  expect(cancel[0].argv).toEqual(['/usr/local/bin/task-tracker', 'sdlc', 'question', 'cancel',
+    '--task', scope.tracker.task_id, '--question-id', questionId, '--from-file', '-'])
+  expect(JSON.parse(cancel[0].stdio.stdin.data)).toEqual({ ...cancellation, fence: {
+    assignment_id: scope.tracker.assignment_id, execution_id: scope.tracker.execution_id, agent_id: agentId,
+    assignment_version: 7,
+  } })
+  spawn.mockClear()
+  await expect(tracker.tool.execute({ action: 'cancel_question', document: JSON.stringify(cancellation) }, run(true)))
+    .rejects.toThrow('Use question_id')
+  expect(spawn).not.toHaveBeenCalled()
 
   await tracker.tool.execute({ action: 'read_decomposition' }, run(true))
   expect(spawn.mock.lastCall![0].argv).toEqual(['/usr/local/bin/task-tracker', 'decomposition', 'read', '--task', scope.tracker.task_id])
