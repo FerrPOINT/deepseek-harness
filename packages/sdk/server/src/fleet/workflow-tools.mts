@@ -173,7 +173,7 @@ export function apply(ctx: Context) {
 
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
-    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context before requesting tree or blob by its exact commit. Use profiles to read the selected published workspace profile for this assignment.',
+    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context before requesting tree or blob by its exact commit. Use profiles to read the selected published workspace profile and the verified development_workspace_id for this assignment.',
     parameters: {
       action: { type: 'string', required: true, enum: ['context', 'tree', 'blob', 'profiles'] },
       commit: { type: 'string', description: 'Exact base commit returned by context.' },
@@ -203,7 +203,7 @@ export function apply(ctx: Context) {
         if ('failure' in found) return found.failure
         const selected = await readAssignedForgeProfile(found.card, found.repository, cli)
         if ('failure' in selected) return selected.failure
-        return { exit_code: 0, output: JSON.stringify(selected.profile) }
+        return { exit_code: 0, output: JSON.stringify({ ...selected.profile, development_workspace_id: found.card.id }) }
       }
       const cli = (arguments_: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', ...arguments_],
         { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)

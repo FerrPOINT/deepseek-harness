@@ -221,7 +221,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     .mockReturnValueOnce(response({ workspace: profileCard }))
     .mockReturnValueOnce(response({ items: [{ ...chosenProfile, id: sourceId }, chosenProfile] }))
   await expect(forgeSource.execute({ action: 'profiles' }, run(true)))
-    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(chosenProfile) })
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ ...chosenProfile, development_workspace_id: profileWorkspace }) })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'profiles', '--project', profileProject],
     env: { CICD_API_TOKEN: forgeToken },
