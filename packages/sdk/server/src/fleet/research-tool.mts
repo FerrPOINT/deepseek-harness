@@ -15,7 +15,7 @@ function scopeFor(agent: Agent | undefined, deploymentId: string): string | unde
   const session = agent?.session
   if (!session || !/^fleet-run-[a-f0-9]{64}$/.test(session.id)) return undefined
   const identity = fleetRunAdmission(session.ownEvents())?.identity
-  if (!identity || identity.deploymentId !== deploymentId || identity.taskScope !== undefined) return undefined
+  if (!identity || identity.deploymentId !== deploymentId || identity.taskScope !== undefined || identity.creationScope !== undefined) return undefined
   return fleetResearchRun(identity.sessionId, deploymentId)
 }
 

@@ -7,7 +7,7 @@ import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { LLM_FAILURE_CODES, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import { fleetInteractionRecord, type FleetInteraction, type FleetInteractionRecord } from './fleet-interactions.ts'
-import { fleetResearchRun, fleetRunAdmission, fleetTaskScope, type FleetTaskScope } from './fleet/task-scope.mjs'
+import { fleetCreationScope, fleetResearchRun, fleetRunAdmission, fleetTaskScope, type FleetCreationTask, type FleetTaskScope } from './fleet/task-scope.mjs'
 
 const prefix = 'fleet-run-'
 
@@ -17,6 +17,7 @@ export interface FleetRunIdentity {
   readonly revision: string
   readonly requestHash: string
   readonly taskScope?: FleetTaskScope
+  readonly creationScope?: FleetCreationTask
 }
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -45,7 +46,7 @@ export function requireOrdinarySession(sessionId: string): void {
 
 const rpcIdentifier = /^[a-zA-Z0-9_:.@/-]{1,255}$/
 const sha256 = /^[a-f0-9]{64}$/
-const requestFields = new Set(['key', 'input', 'sessionId', 'deploymentId', 'revision', 'requestHash', 'workflow_task', 'tracker_task'])
+const requestFields = new Set(['key', 'input', 'sessionId', 'deploymentId', 'revision', 'requestHash', 'workflow_task', 'tracker_task', 'creation_task'])
 
 function isIdentifier(value: unknown): value is string {
   return typeof value === 'string' && rpcIdentifier.test(value)
@@ -66,10 +67,13 @@ export function fleetRunParams(params: Record<string, unknown> | undefined): Fle
     throw new TypeError('Invalid Fleet request identity or input')
   }
   const taskScope = fleetTaskScope(params.workflow_task, params.tracker_task, deploymentId)
-  if (fleetResearchRun(sessionId, deploymentId) !== undefined && taskScope !== undefined) {
-    throw new TypeError('Fleet research sessions cannot carry Tracker task scope')
+  const creationScope = fleetCreationScope(params.creation_task, deploymentId)
+  const researchRun = fleetResearchRun(sessionId, deploymentId)
+  if (Number(taskScope !== undefined) + Number(creationScope !== undefined) + Number(researchRun !== undefined) > 1) {
+    throw new TypeError('Conflicting Fleet run scopes')
   }
-  return { key, input, sessionId, deploymentId, revision, requestHash, ...(taskScope === undefined ? {} : { taskScope }) }
+  return { key, input, sessionId, deploymentId, revision, requestHash,
+    ...(taskScope === undefined ? {} : { taskScope }), ...(creationScope === undefined ? {} : { creationScope }) }
 }
 
 export function fleetRunAddress(params: Record<string, unknown> | undefined, allowCursor = false) {
@@ -93,6 +97,7 @@ export function fleetRunAdmissionReceipt(runId: SessionId, events: readonly Sess
   if (identity.sessionId !== params.sessionId || identity.deploymentId !== params.deploymentId
     || identity.revision !== params.revision || identity.requestHash !== params.requestHash
     || !isDeepStrictEqual(identity.taskScope, params.taskScope)
+    || !isDeepStrictEqual(identity.creationScope, params.creationScope)
     || prompt.content.length !== 1 || block?.type !== 'text' || block.text !== params.input) {
     return { kind: 'conflict' as const }
   }

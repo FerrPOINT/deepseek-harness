@@ -18,7 +18,7 @@ const request = {
 const admission = {
   deploymentId, revision: descriptor.revision, sessionId: `fleet-background:${researchId}:${deploymentId}`,
 }
-const agent = (identity: typeof admission & { taskScope?: unknown } = admission) => ({
+const agent = (identity: typeof admission & { taskScope?: unknown; creationScope?: unknown } = admission) => ({
   session: {
     id: nativeRun,
     ownEvents: () => [{
@@ -137,6 +137,7 @@ it('gives an admitted ordinary chat on a research deployment access to its signe
   expect(() => transport.fetch(request, agent({ ...chat, sessionId: `fleet:${researchId}:${generation}` }), boundary, () => {})).toThrow()
   expect(() => transport.fetch(request, agent({ ...chat, sessionId: `${sessionId}:extra` }), boundary, () => {})).toThrow()
   expect(() => transport.fetch(request, agent({ ...chat, taskScope: {} }), boundary, () => {})).toThrow()
+  expect(() => transport.fetch(request, agent({ ...chat, creationScope: {} }), boundary, () => {})).toThrow()
   expect(fetch).not.toHaveBeenCalled()
   const reply = await transport.fetch(request, agent(chat), boundary, () => {})(sdkRequest())
   expect(await reply.text()).toContain('Ordinary reply')

@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-29-pdlc94-creation-chat-scope.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-29-pdlc94-creation-chat-scope.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-29-pdlc94-creation-chat-scope:
+  en: a97a9102f8adaebf
+  zh: 5e4b5ca657dd6eff
+/2026-12-29-pdlc94-creation-chat-scope/summary:
+  en: 0d064f7d98a227d0
+  zh: 62c8eceb8cff3851
+/2026-12-29-pdlc94-creation-chat-scope/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-29-pdlc94-creation-chat-scope/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-29-pdlc94-creation-chat-scope/compatibility:
+  en: 8334c361cd37cf77
+  zh: 370ef3a308b1f57b
+/2026-12-29-pdlc94-creation-chat-scope/verification:
+  en: d48e8bd97d0efe44
+  zh: 71affb40ca720afd
+/2026-12-29-pdlc94-creation-chat-scope/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

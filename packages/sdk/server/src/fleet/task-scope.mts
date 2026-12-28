@@ -17,6 +17,14 @@ export interface FleetTaskScope {
   readonly tracker: FleetTrackerTask
 }
 
+export interface FleetCreationTask {
+  readonly task_id: string
+  readonly project_id: string
+  readonly tracker_instance_id: string
+  readonly agent_id: string
+  readonly config_revision: number
+}
+
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const trackerIds = ['task_id', 'project_id', 'agent_id', 'assignment_id', 'execution_id', 'machine_subject']
 const trackerKeys = new Set([...trackerIds, 'tracker_instance_id', 'assignment_version', 'forge_session_id'])
@@ -47,6 +55,19 @@ export function fleetTaskScope(workflow: unknown, tracker: unknown, deploymentId
   if (workflow === undefined && tracker === undefined) return undefined
   if (!isReference(workflow) || !isTrackerTask(tracker, deploymentId)) throw new TypeError('Invalid Fleet task scope')
   return { workflow, tracker }
+}
+
+/** Creation discussions are authenticated task-card access, independent of SDLC assignments. */
+export function fleetCreationScope(value: unknown, deploymentId: string): FleetCreationTask | undefined {
+  if (value === undefined) return undefined
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid Fleet creation scope')
+  const task = value as Record<string, unknown>
+  if (Object.keys(task).length !== 5 || !isUuid(task.task_id) || !isUuid(task.project_id)
+    || !isUuid(task.agent_id) || task.agent_id !== deploymentId || !isReference(task.tracker_instance_id)
+    || typeof task.config_revision !== 'number' || !Number.isSafeInteger(task.config_revision) || task.config_revision <= 0) {
+    throw new TypeError('Invalid Fleet creation scope')
+  }
+  return task as unknown as FleetCreationTask
 }
 
 /** A research run owns its native session. The identity survives lookup and resumption. */

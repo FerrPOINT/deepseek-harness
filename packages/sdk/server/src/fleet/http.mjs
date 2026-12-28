@@ -2,13 +2,13 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { setTimeout } from 'node:timers/promises'
-import { fleetResearchRun, fleetTaskScope } from './task-scope.mjs'
+import { fleetCreationScope, fleetResearchRun, fleetTaskScope } from './task-scope.mjs'
 
 const id = /^[a-zA-Z0-9_:.@/-]{1,255}$/
 const digest = /^[a-f0-9]{64}$/
 const runPath = /^\/v1\/runs\/(fleet-run-[a-f0-9]{64})(?:\/(events|stop|steer|approval|question))?$/
 const revisionHeader = 'x-dsh-deployment-revision'
-const runFields = new Set(['session_id', 'input', 'model', 'provider', 'workflow_task', 'tracker_task'])
+const runFields = new Set(['session_id', 'input', 'model', 'provider', 'workflow_task', 'tracker_task', 'creation_task'])
 const workspaceEndpoint = { method: 'POST', path: '/internal/v1/fleet/workspace-command' }
 const active = new Set(['queued', 'running'])
 const statuses = new Set([...active, 'completed', 'failed', 'cancelled', 'interrupted'])
@@ -83,7 +83,7 @@ function capability({ deploymentId, revision, workflowProof, workflowTools, work
       approval_events: true,
       run_question_response: true,
       question_events: true,
-      ...(workflowTools === true ? { workflow_task_binding: true } : {}),
+      ...(workflowTools === true ? { workflow_task_binding: true, creation_task_binding: true } : {}),
       ...(workspaceCommand ? { workspace_command: true } : {}),
       ...(researchPolicySha256 === undefined ? {} : { background_run_binding: true }),
       ...(signedHubCallback === true ? { signed_hub_callback: true } : {}),
@@ -212,17 +212,20 @@ export function fleetHttpServer(config, peer, isReady) {
     const { session_id: sessionId, input } = value
     check(typeof sessionId === 'string' && id.test(sessionId) && typeof input === 'string'
       && input.trim() !== '' && Buffer.byteLength(input) <= 1024 * 1024, 400, 'Invalid Fleet input or session')
-    let taskScope, researchRun
+    let taskScope, creationScope, researchRun
     try {
       taskScope = fleetTaskScope(value.workflow_task, value.tracker_task, deploymentId)
+      creationScope = fleetCreationScope(value.creation_task, deploymentId)
       researchRun = fleetResearchRun(sessionId, deploymentId)
     } catch {
       throw new HttpError(422, 'Invalid Fleet run scope')
     }
-    check(researchRun === undefined || taskScope === undefined, 422, 'Conflicting Fleet run scopes')
+    check(Number(taskScope !== undefined) + Number(creationScope !== undefined) + Number(researchRun !== undefined) <= 1,
+      422, 'Conflicting Fleet run scopes')
     const params = {
       key, input, sessionId, deploymentId, revision: requestedRevision, requestHash,
       ...(taskScope === undefined ? {} : { workflow_task: taskScope.workflow, tracker_task: taskScope.tracker }),
+      ...(creationScope === undefined ? {} : { creation_task: creationScope }),
     }
 
     // Resolve an already accepted request before checking new-submission configuration.
@@ -233,7 +236,7 @@ export function fleetHttpServer(config, peer, isReady) {
     if (!alreadyAccepted) {
       check(requestedRevision === revision, 409, 'DSH configuration changed')
       check(Object.keys(value).every(field => runFields.has(field))
-        && (taskScope === undefined || config.workflowTools === true)
+        && ((taskScope === undefined && creationScope === undefined) || config.workflowTools === true)
         && (researchRun === undefined || config.researchPolicySha256 !== undefined)
         && (value.model === undefined || value.model === model)
         && (value.provider === undefined || value.provider === provider), 422,
