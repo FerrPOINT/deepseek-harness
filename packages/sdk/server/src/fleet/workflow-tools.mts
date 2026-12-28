@@ -645,8 +645,56 @@ export function apply(ctx: Context) {
     parameters: {
       report: {
         type: 'object',
-        additionalProperties: true,
-        description: 'Phase report object with source, result, and unresolved fields. Provide the object directly.',
+        additionalProperties: false,
+        description: 'PhaseReport with the required source, result, and unresolved fields.',
+        properties: {
+          source: {
+            type: 'object', required: true, additionalProperties: false,
+            properties: {
+              request: { type: 'string', required: true },
+              decisions: {
+                type: 'array', required: true,
+                items: {
+                  type: 'object', additionalProperties: false,
+                  properties: {
+                    subject: { type: 'string', required: true },
+                    value: { type: 'json', required: true },
+                  },
+                },
+              },
+            },
+          },
+          result: {
+            type: 'object', required: true, additionalProperties: false,
+            properties: {
+              artifacts: {
+                type: 'array', required: true,
+                items: {
+                  type: 'object', additionalProperties: false,
+                  properties: {
+                    name: { type: 'string', required: true },
+                    content: {
+                      required: true,
+                      oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }],
+                      description: 'Artifact content is a string or JSON object. Put lists inside an object.',
+                    },
+                  },
+                },
+              },
+              assumptions: { type: 'array', required: true, items: { type: 'string' } },
+            },
+          },
+          unresolved: {
+            type: 'array', required: true,
+            items: {
+              type: 'object', additionalProperties: false,
+              properties: {
+                kind: { type: 'string', required: true, enum: ['question', 'obstacle'] },
+                text: { type: 'string', required: true },
+              },
+            },
+          },
+        },
       },
       expected_version: { type: 'integer', description: 'Required with a report. Use the version returned by the current Workflow phase.' },
       operation_key: { type: 'string', description: 'Required with a report. Use alone to read the receipt of the original report.' },
