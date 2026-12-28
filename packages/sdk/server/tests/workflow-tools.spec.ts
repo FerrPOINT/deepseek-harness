@@ -563,6 +563,39 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   await expect(tracker.tool.execute({ action: 'completion_operation', operation_key: deliveryKey }, run(true)))
     .rejects.toThrow('assigned execution')
 
+  const confirmationId = '93b1ac7f-e3ec-46c6-85d8-6ab17d96f409'
+  const consent = { id: confirmationId, task_id: scope.tracker.task_id, revision: 2,
+    content_hash: 'b'.repeat(64), owner_subject: 'fixture-owner' }
+  const consentContext = { ...pmContext, requirement_revision: consent.revision,
+    content_hash: consent.content_hash, owner_subject: consent.owner_subject,
+    current_confirmation_id: confirmationId }
+  spawn.mockClear()
+  text.mockReturnValueOnce(response({ ...consentContext, current_confirmation_id: null }))
+  await expect(tracker.tool.execute({ action: 'confirmation', revision: 2 }, run(true)))
+    .rejects.toThrow('No current owner confirmation')
+  expect(spawn).toHaveBeenCalledTimes(1)
+  spawn.mockClear()
+  text.mockReturnValueOnce(response(consentContext))
+  await expect(tracker.tool.execute({ action: 'confirmation', revision: 1 }, run(true)))
+    .rejects.toThrow('No current owner confirmation')
+  expect(spawn).toHaveBeenCalledTimes(1)
+  spawn.mockClear()
+  text.mockReturnValueOnce(response({ ...consentContext, assignment: { ...scope.tracker, version: 8 } }))
+  await expect(tracker.tool.execute({ action: 'confirmation', revision: 2 }, run(true)))
+    .rejects.toThrow('Tracker assignment changed')
+  expect(spawn).toHaveBeenCalledTimes(1)
+  text.mockReturnValueOnce(response(consentContext)).mockReturnValueOnce(response({ ...consent, id: 'foreign' }))
+  await expect(tracker.tool.execute({ action: 'confirmation', revision: 2 }, run(true)))
+    .rejects.toThrow('does not match the current Tracker consent')
+  spawn.mockClear()
+  text.mockReturnValueOnce(response(consentContext)).mockReturnValueOnce(response(consent))
+  await expect(tracker.tool.execute({ action: 'confirmation', revision: 2 }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(consent) })
+  expect(spawn).toHaveBeenCalledTimes(2)
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/task-tracker', 'sdlc', 'confirmation', 'read', '--task', scope.tracker.task_id, '--revision', '2'],
+  }))
+
   const savedCompletion = { current: completion }
   text.mockReturnValueOnce({ text: JSON.stringify(savedCompletion), lossy: false })
   await expect(tracker.tool.execute({ action: 'read_completion' }, run(true)))
