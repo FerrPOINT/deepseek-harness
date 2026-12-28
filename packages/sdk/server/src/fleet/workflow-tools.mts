@@ -173,10 +173,10 @@ export function apply(ctx: Context) {
 
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
-    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context before requesting tree or blob by its exact commit. Use profiles to read the selected published workspace profile and the verified development_workspace_id for this assignment.',
+    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. Use profiles to read the selected published workspace profile and the verified development_workspace_id for this assignment.',
     parameters: {
       action: { type: 'string', required: true, enum: ['context', 'tree', 'blob', 'profiles'] },
-      commit: { type: 'string', description: 'Exact base commit returned by context.' },
+      commit: { type: 'string', description: 'Exact current base commit or historical commit reachable from the bound base branch.' },
       path: { type: 'string', description: 'Relative repository path, required for blob and optional for tree.' },
       offset: { type: 'integer', description: 'Zero-based tree item offset.' },
     },
@@ -224,11 +224,22 @@ export function apply(ctx: Context) {
       if (args.action === 'context') return { exit_code: 0, output: JSON.stringify({
         repository_id: repo.id, repository: repo.public_name, ref: binding.base_ref, commit,
       }) }
-      if (args.commit !== commit) throw new Error('Forge base branch changed or the exact commit was omitted; read context')
+      const requestedCommit = args.commit
+      if (typeof requestedCommit !== 'string' || !/^[a-f0-9]{40}$/.test(requestedCommit)) {
+        throw new Error('Forge source requires an exact commit; read context')
+      }
+      if (requestedCommit !== commit) {
+        const comparison = await cli(['compare', '--repo', repo.public_name, '--from', requestedCommit, '--to', commit])
+        if (comparison.exit_code !== 0) return comparison
+        const observed = object(comparison.output)
+        if (observed.head !== commit || observed.merge_base !== requestedCommit) {
+          throw new Error('Requested commit is not a confirmed ancestor of the bound Forge base branch')
+        }
+      }
       const path = args.path ?? ''
       if ((args.action === 'blob' && !path) || (path && path.split('/').some(part => !part || part === '.' || part === '..'))
         || path.length > 1024 || /[\\\p{Cc}]/u.test(path)) throw new Error('Invalid repository path')
-      const command = [args.action, '--repo', repo.public_name, '--git-ref', commit]
+      const command = [args.action, '--repo', repo.public_name, '--git-ref', requestedCommit]
       if (path) command.push('--path', path)
       if (args.action === 'tree') command.push('--limit', '20', '--offset', String(args.offset ?? 0))
       return cli(command)

@@ -204,6 +204,31 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'blob', '--repo', sourceRepo.public_name,
       '--git-ref', sourceCommit, '--path', 'README.md'], env: { CICD_API_TOKEN: forgeToken },
   }))
+  const historicalCommit = 'b'.repeat(40)
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source)).mockReturnValueOnce(response(sourceRepo))
+    .mockReturnValueOnce(response({ items: [{ sha: sourceCommit }] }))
+    .mockReturnValueOnce(response({ head: sourceCommit, merge_base: historicalCommit }))
+    .mockReturnValueOnce(response({ content: 'historical fixture' }))
+  await expect(forgeSource.execute({ action: 'blob', commit: historicalCommit, path: 'README.md' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: '{"content":"historical fixture"}' })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'blob', '--repo', sourceRepo.public_name,
+      '--git-ref', historicalCommit, '--path', 'README.md'], env: { CICD_API_TOKEN: forgeToken },
+  }))
+  for (const comparison of [{ head: sourceCommit, merge_base: 'c'.repeat(40) }, { head: 'c'.repeat(40), merge_base: historicalCommit }]) {
+    text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source)).mockReturnValueOnce(response(sourceRepo))
+      .mockReturnValueOnce(response({ items: [{ sha: sourceCommit }] })).mockReturnValueOnce(response(comparison))
+    await expect(forgeSource.execute({ action: 'tree', commit: historicalCommit }, run(true)))
+      .rejects.toThrow('not a confirmed ancestor')
+    expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+      argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'compare', '--repo', sourceRepo.public_name,
+        '--from', historicalCommit, '--to', sourceCommit], env: { CICD_API_TOKEN: forgeToken },
+    }))
+  }
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source)).mockReturnValueOnce(response(sourceRepo))
+    .mockReturnValueOnce(response({ items: [{ sha: sourceCommit }] }))
+  await expect(forgeSource.execute({ action: 'tree', commit: 'refs/heads/main' }, run(true))).rejects.toThrow('exact commit')
+
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source))
     .mockReturnValueOnce(response({ ...sourceRepo, namespace: { ...namespace, namespace_id: sourceId } }))
   await expect(forgeSource.execute({ action: 'context' }, run(true))).rejects.toThrow('differs from the Tracker source binding')
