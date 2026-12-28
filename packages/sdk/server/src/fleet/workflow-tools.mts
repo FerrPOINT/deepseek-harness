@@ -510,9 +510,12 @@ export function apply(ctx: Context) {
         throw new Error('Tracker attachment size differs from its receipt or exceeds 128 KiB')
       }
       const bytes = await readFile(file, { signal })
-      if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('Tracker attachment checksum differs from its receipt')
+      const actualSha256 = createHash('sha256').update(bytes).digest('hex')
+      if (actualSha256 !== sha256) throw new Error('Tracker attachment checksum differs from its receipt')
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-      return { exit_code: 0, output: redact(text) }
+      return { exit_code: 0, output: JSON.stringify({
+        receipt: { reference, sha256: actualSha256 }, size_bytes: size, content: redact(text),
+      }) }
     })
     const parent = context.parent_decomposition
     const parentAnalysis = isObject(parent) ? parent.analysis_artifact : undefined
@@ -579,7 +582,7 @@ export function apply(ctx: Context) {
       revision: { type: 'integer', description: 'Exact requirements or decomposition revision to read.' },
       operation_key: { type: 'string', description: 'Original key for completion_operation (PM completion or canonical delivery-result:<assignment UUID>) or decomposition_operation. Use read_completion only for PM.' },
       artifact_reference: { type: 'string', description: 'Tracker attachment reference from the accepted result, upload receipt, or exact context.parent_decomposition.analysis_artifact.' },
-      artifact_sha256: { type: 'string', description: 'SHA-256 from the same Tracker attachment receipt.' },
+      artifact_sha256: { type: 'string', description: 'SHA-256 from the same Tracker attachment receipt. read_artifact returns receipt (verified reference and computed SHA-256), size_bytes, and content. Use that returned receipt as readback evidence in the Workflow report.' },
       file_name: { type: 'string', description: 'File name for upload_artifact, such as analysis.md.' },
       content: { type: 'string', description: 'Complete text for upload_artifact. Use its saved artifact receipt in the technical result.' },
     },
