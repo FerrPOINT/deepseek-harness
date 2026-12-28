@@ -142,9 +142,10 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const planning = { ...current, status: 'InProgress' }
   const namespace = { namespace_id: '88888888-6888-4888-8888-888888888888', registry_instance_id: '88888888-9888-4888-8888-888888888888' }
   const sourceId = '77777777-6777-4777-8777-777777777777'
+  const forgeInstanceId = '88888888-7777-4888-8888-888888888888'
   const source = { binding: { ...scope.tracker, root_task_id: scope.tracker.task_id,
-    repository_id: sourceId, namespace, base_ref: 'refs/heads/main' } }
-  const sourceRepo = { id: sourceId, namespace, public_name: 'fixture/repository' }
+    repository_id: sourceId, forge_instance_id: forgeInstanceId, namespace, base_ref: 'refs/heads/main' } }
+  const sourceRepo = { id: sourceId, forge_instance_id: forgeInstanceId, namespace, public_name: 'fixture/repository' }
   const sourceCommit = 'a'.repeat(40)
   const response = (value: object) => ({ text: JSON.stringify(value), lossy: false })
   // Start uses the current execution even if a stale caller remembers another key.
@@ -200,8 +201,8 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     .mockReturnValueOnce(response({ items: [{ sha: sourceCommit }] })).mockReturnValueOnce(response({ content: 'fixture' }))
   await expect(forgeSource.execute({ action: 'blob', commit: sourceCommit, path: 'README.md' }, run(true)))
     .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ content: 'fixture', source: {
-      repository_id: sourceId, ref: source.binding.base_ref, commit: sourceCommit, base_commit: sourceCommit,
-      merge_base: sourceCommit,
+      repository_id: sourceId, forge_instance_id: forgeInstanceId, ref: source.binding.base_ref,
+      commit: sourceCommit, base_commit: sourceCommit, merge_base: sourceCommit,
     } }) })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'blob', '--repo', sourceRepo.public_name,
@@ -214,8 +215,8 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     .mockReturnValueOnce(response({ content: 'historical fixture' }))
   await expect(forgeSource.execute({ action: 'blob', commit: historicalCommit, path: 'README.md' }, run(true)))
     .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ content: 'historical fixture', source: {
-      repository_id: sourceId, ref: source.binding.base_ref, commit: historicalCommit, base_commit: sourceCommit,
-      merge_base: historicalCommit,
+      repository_id: sourceId, forge_instance_id: forgeInstanceId, ref: source.binding.base_ref,
+      commit: historicalCommit, base_commit: sourceCommit, merge_base: historicalCommit,
     } }) })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'blob', '--repo', sourceRepo.public_name,
@@ -238,6 +239,9 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source))
     .mockReturnValueOnce(response({ ...sourceRepo, namespace: { ...namespace, namespace_id: sourceId } }))
   await expect(forgeSource.execute({ action: 'context' }, run(true))).rejects.toThrow('differs from the Tracker source binding')
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source))
+    .mockReturnValueOnce(response({ ...sourceRepo, forge_instance_id: sourceId }))
+  await expect(forgeSource.execute({ action: 'context' }, run(true))).rejects.toThrow('differs from the Tracker source binding')
 
   const profileWorkspace = '77777777-7777-4777-8777-777777777777'
   const profileProject = '77777777-8777-4777-8777-777777777777'
@@ -248,19 +252,20 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     tracker_instance_id: namespace.registry_instance_id, project_id: profileProject,
     catalog_target_id: profileTarget, profile_hash: profileHash }
   const chosenProfile = { id: profileTarget, profile_hash: profileHash, repository_id: sourceId, profile: { checks: ['build'] } }
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding)).mockReturnValueOnce(response(sourceRepo))
     .mockReturnValueOnce(response({ workspace: profileCard }))
     .mockReturnValueOnce(response({ items: [{ ...chosenProfile, id: sourceId }, chosenProfile] }))
   await expect(forgeSource.execute({ action: 'profiles' }, run(true)))
-    .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ ...chosenProfile, development_workspace_id: profileWorkspace }) })
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ ...chosenProfile, development_workspace_id: profileWorkspace,
+      forge_instance_id: forgeInstanceId }) })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'profiles', '--project', profileProject],
     env: { CICD_API_TOKEN: forgeToken },
   }))
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding)).mockReturnValueOnce(response(sourceRepo))
     .mockReturnValueOnce(response({ workspace: { ...profileCard, tracker_project_id: sourceId } }))
   await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('accepted Tracker source')
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding)).mockReturnValueOnce(response(sourceRepo))
     .mockReturnValueOnce(response({ workspace: profileCard }))
     .mockReturnValueOnce(response({ items: [{ ...chosenProfile, profile_hash: 'c'.repeat(64) }] }))
   await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('profile changed')
@@ -431,7 +436,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
 
   const parentContext = { ...architecture, parent_decomposition: { analysis_artifact: saved.artifact.receipt } }
   text.mockReturnValueOnce(response(parentContext)).mockReturnValueOnce(response({}))
-  spawn.mockClear().mockImplementationOnce(originalSpawn).mockImplementationOnce(spec => {
+  spawn.mockClear().mockImplementationOnce(originalSpawn).mockImplementationOnce((spec) => {
     temporaryFile = spec.argv.at(-1)!
     expect(spec.argv.slice(0, -1)).toEqual(['/usr/local/bin/task-tracker', 'attachment', 'download', artifactId,
       '--source-task', scope.tracker.task_id, '--out'])
