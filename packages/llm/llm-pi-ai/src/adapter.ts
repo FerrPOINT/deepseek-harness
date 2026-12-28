@@ -121,7 +121,7 @@ export interface PiAiAdapterOptions {
    */
   prepareHeaders?: (request: PiAiRequestHeaderContext, headers: Headers) => Headers
   /** Select a transport for this prepared HTTP request. Default keeps pi-ai's transport. */
-  requestFetch?: (request: PiAiRequestHeaderContext) => typeof fetch | undefined
+  requestFetch?: (request: PiAiRequestHeaderContext, progress: () => void) => typeof fetch | undefined
   /** Resolve the optional durable attachment service at request time. */
   resolveAttachments?: () => AttachmentStore | undefined
   /** Bridge one attachment reference into the current model-tool execution world. */
@@ -471,7 +471,7 @@ export class PiAiAdapter extends LlmAdapter {
         ...options.sessionId === undefined ? {} : { sessionId: options.sessionId },
         ...options.purpose === undefined ? {} : { purpose: options.purpose },
       })
-      const fetch = this.config.requestFetch?.(requestIdentity)
+      const fetch = this.config.requestFetch?.(requestIdentity, () => watchdog.pulse())
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
