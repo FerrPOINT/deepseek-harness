@@ -560,7 +560,7 @@ export function apply(ctx: Context) {
           'upload_artifact', 'previous_result', 'read_artifact',
           'read_decomposition', 'save_decomposition', 'decomposition_operation', 'decomposition_revision'] },
       query: { type: 'string', description: 'Focused query for project_experience in the current assignment.' },
-      document: { type: 'string', description: 'JSON request body for writes other than start. For start omit document: the tool builds the key and fence from the current execution. Use complete for PM and propose_result for a technical result.' },
+      document: { type: 'string', description: 'JSON request body for writes other than start. For start omit document: the tool builds the key and fence from the current execution. Use complete for PM. For propose_result supply result and status after Workflow terminal PASS; the tool reads the actual terminal receipt and derives the current delivery-result key.' },
       question_id: { type: 'string', description: 'Open clarification UUID from the current questions read for cancel_question; document contains expected_question_version and idempotency_key.' },
       revision: { type: 'integer', description: 'Exact requirements or decomposition revision to read.' },
       operation_key: { type: 'string', description: 'Original key for completion_operation (PM completion or canonical delivery-result:<assignment UUID>) or decomposition_operation. Use read_completion only for PM.' },
@@ -655,6 +655,26 @@ export function apply(ctx: Context) {
         }
       } else {
         body.fence = fence(scope)
+      }
+      if (args.action === 'propose_result') {
+        const history = await execute([workflowProgram, '--json', 'history', `--task=${scope.workflow}`, '--n=1'],
+          workflowEnv, undefined, exec.signal)
+        if (history.exit_code !== 0) return history
+        const execution = object(history.output)
+        const last = Array.isArray(execution.records) && execution.records.length === 1 ? execution.records[0] : undefined
+        const result = isObject(last) ? last.result : undefined
+        const receipt = isObject(result) ? result.workflow_receipt : undefined
+        if (execution.task !== scope.workflow || execution.assignment_ref !== scope.tracker.assignment_id
+          || execution.business_task_ref !== scope.tracker.task_id || execution.concrete_agent_ref !== scope.tracker.agent_id
+          || execution.status !== 'done' || typeof execution.execution_ref !== 'string' || !uuidPattern.test(execution.execution_ref)
+          || !isObject(result) || result.complete !== true
+          || result.execution_ref !== execution.execution_ref || !isObject(last) || !positiveInteger(last.history_id)
+          || !isObject(receipt) || receipt.reference !== `workflow-configured-cli:${execution.execution_ref}:${last.history_id}`
+          || typeof receipt.sha256 !== 'string' || !sha256Pattern.test(receipt.sha256)) {
+          throw new Error('Complete the current Workflow and read its terminal PASS before submitting the technical result')
+        }
+        body.workflow_receipt = receipt
+        body.idempotency_key = `delivery-result:${scope.tracker.assignment_id}`
       }
       if (args.action === 'complete') body.interaction_protocol = 'configured-cli-v1'
       const question = args.action === 'cancel_question' ? args.question_id : undefined
