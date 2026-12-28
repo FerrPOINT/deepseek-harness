@@ -553,7 +553,7 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'task_tracker',
-    description: 'Read or update the Tracker task assigned to this run. Tracker checks assignment and owner permissions. In context, requirement_revision and previous_result_id identify the current task only; a first PM Draft can have no previous result. parent_decomposition.source identifies the confirmed requirements and accepted analysis of parent_task_id, with its own independent revision numbers. When referencing parent requirements, cite parent_task_key and the parent source revision together. Confirmation always uses the current task revision.',
+    description: 'Read or update the Tracker task assigned to this run. Tracker checks assignment and owner permissions. In context, requirement_revision and previous_result_id identify the current task only; a first PM Draft can have no previous result. parent_decomposition.source identifies the confirmed requirements and accepted analysis of parent_task_id, with its own independent revision numbers. When referencing parent requirements, cite parent_task_key and the parent source revision together. Confirmation reads only consent whose ID equals current_confirmation_id in the current Tracker context. Null means the new assignment still requires owner consent.',
     parameters: {
       action: { type: 'string', required: true,
       enum: [...reads.keys(), ...writes.keys(), 'project_experience', 'confirmation', 'read_completion', 'completion_operation',
@@ -615,9 +615,25 @@ export function apply(ctx: Context) {
       }
       const read = reads.get(args.action)
       if (read) return execute([trackerProgram, 'sdlc', ...read, ...task], trackerEnv, undefined, exec.signal)
-      if (args.action === 'confirmation' && positiveInteger(args.revision)) {
-        return execute([trackerProgram, 'sdlc', 'confirmation', 'read', ...task, '--revision', String(args.revision)],
+      if (args.action === 'confirmation') {
+        if (!positiveInteger(args.revision)) throw new Error('Use requirement_revision from the current Tracker context')
+        const current = await readContext(scope, exec.signal)
+        if (current.exit_code !== 0) return current
+        const context = currentContext(current.output, scope)
+        if (context.requirement_revision !== args.revision || typeof context.current_confirmation_id !== 'string'
+          || !uuidPattern.test(context.current_confirmation_id)) {
+          throw new Error('No current owner confirmation for this revision. A restarted PM must review retained requirements and publish the next revision when the context is brainstorming, then wait for owner consent. Historical confirmations cannot complete this assignment.')
+        }
+        const confirmed = await execute([trackerProgram, 'sdlc', 'confirmation', 'read', ...task, '--revision', String(args.revision)],
           trackerEnv, undefined, exec.signal)
+        if (confirmed.exit_code !== 0) return confirmed
+        const receipt = object(confirmed.output)
+        if (receipt.id !== context.current_confirmation_id || receipt.task_id !== scope.tracker.task_id
+          || receipt.revision !== args.revision || receipt.content_hash !== context.content_hash
+          || receipt.owner_subject !== context.owner_subject) {
+          throw new Error('The saved confirmation does not match the current Tracker consent')
+        }
+        return confirmed
       }
       const write = writes.get(args.action)
       const body: Record<string, unknown> | undefined = args.action === 'start'
