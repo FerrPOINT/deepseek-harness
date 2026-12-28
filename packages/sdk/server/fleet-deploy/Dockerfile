@@ -30,6 +30,8 @@ ENV PATH="/app/node_modules/.bin:${PATH}" \
     DSH_HOME=/data \
     HOME=/data
 USER node
+RUN --network=none --mount=type=bind,source=test-project-experience.mjs,target=/tmp/test-project-experience.mjs \
+    node /tmp/test-project-experience.mjs /app/node_modules/@deepseek-ai/dsh-sdk-jsonrpc-server/src/fleet/workflow-tools.mjs
 RUN --network=none task-tracker --help >/dev/null \
     && task-tracker attachment list --help | grep -F -- '--offset' >/dev/null \
     && task-tracker attachment list --help | grep -F -- '--limit' >/dev/null \
