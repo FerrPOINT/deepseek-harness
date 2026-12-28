@@ -173,7 +173,7 @@ export function apply(ctx: Context) {
 
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
-    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. The source record in each tree/blob result confirms the exact commit, base commit and merge base; use that record as readback evidence. Use profiles to read the selected published workspace profile and the verified development_workspace_id for this assignment.',
+    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the verified Forge instance and current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. The source record confirms the Forge instance, exact commit, base commit and merge base. Use profiles to read the selected published workspace profile and the verified development_workspace_id for this assignment.',
     parameters: {
       action: { type: 'string', required: true, enum: ['context', 'tree', 'blob', 'profiles'] },
       commit: { type: 'string', description: 'Exact current base commit or historical commit reachable from the bound base branch.' },
@@ -193,28 +193,30 @@ export function apply(ctx: Context) {
       if (!isObject(binding) || binding.task_id !== scope.tracker.task_id || binding.root_task_id !== scope.tracker.task_id
         || binding.project_id !== scope.tracker.project_id || binding.tracker_instance_id !== scope.tracker.tracker_instance_id
         || !isObject(binding.namespace) || typeof binding.repository_id !== 'string' || !uuidPattern.test(binding.repository_id)
+        || typeof binding.forge_instance_id !== 'string' || !uuidPattern.test(binding.forge_instance_id)
         || typeof binding.base_ref !== 'string' || !binding.base_ref.startsWith('refs/heads/')) {
         throw new Error('Tracker returned no verified repository for this assignment')
-      }
-      if (args.action === 'profiles') {
-        const cli = (options: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', ...options],
-          { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
-        const found = await readAssignedForgeWorkspace(binding, scope, cli)
-        if ('failure' in found) return found.failure
-        const selected = await readAssignedForgeProfile(found.card, found.repository, cli)
-        if ('failure' in selected) return selected.failure
-        return { exit_code: 0, output: JSON.stringify({ ...selected.profile, development_workspace_id: found.card.id }) }
       }
       const cli = (arguments_: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', ...arguments_],
         { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
       const repository = await cli(['get', '--id', binding.repository_id])
       if (repository.exit_code !== 0) return repository
       const repo = object(repository.output)
-      if (repo.id !== binding.repository_id || !isObject(repo.namespace)
+      if (repo.id !== binding.repository_id || repo.forge_instance_id !== binding.forge_instance_id || !isObject(repo.namespace)
         || repo.namespace.namespace_id !== binding.namespace.namespace_id
         || repo.namespace.registry_instance_id !== binding.namespace.registry_instance_id
         || typeof repo.public_name !== 'string' || !/^[\w][\w.-]*\/[\w][\w.-]*$/.test(repo.public_name)) {
         throw new Error('Forge repository differs from the Tracker source binding')
+      }
+      if (args.action === 'profiles') {
+        const workspaceCli = (options: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', ...options],
+          { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
+        const found = await readAssignedForgeWorkspace(binding, scope, workspaceCli)
+        if ('failure' in found) return found.failure
+        const selected = await readAssignedForgeProfile(found.card, found.repository, workspaceCli)
+        if ('failure' in selected) return selected.failure
+        return { exit_code: 0, output: JSON.stringify({ ...selected.profile, development_workspace_id: found.card.id,
+          forge_instance_id: repo.forge_instance_id }) }
       }
       const head = await cli(['commits', '--repo', repo.public_name, '--branch', binding.base_ref.slice('refs/heads/'.length), '--limit', '1'])
       if (head.exit_code !== 0) return head
@@ -222,7 +224,7 @@ export function apply(ctx: Context) {
       const commit = Array.isArray(commits) && commits[0]?.sha
       if (typeof commit !== 'string' || !/^[a-f0-9]{40}$/.test(commit)) throw new Error('Forge base branch has no readable commit')
       if (args.action === 'context') return { exit_code: 0, output: JSON.stringify({
-        repository_id: repo.id, repository: repo.public_name, ref: binding.base_ref, commit,
+        repository_id: repo.id, forge_instance_id: repo.forge_instance_id, repository: repo.public_name, ref: binding.base_ref, commit,
       }) }
       const requestedCommit = args.commit
       if (typeof requestedCommit !== 'string' || !/^[a-f0-9]{40}$/.test(requestedCommit)) {
@@ -245,7 +247,7 @@ export function apply(ctx: Context) {
       const result = await cli(command)
       if (result.exit_code !== 0) return result
       return { exit_code: 0, output: JSON.stringify({ ...object(result.output), source: {
-        repository_id: repo.id, ref: binding.base_ref, commit: requestedCommit, base_commit: commit,
+        repository_id: repo.id, forge_instance_id: repo.forge_instance_id, ref: binding.base_ref, commit: requestedCommit, base_commit: commit,
         merge_base: requestedCommit,
       } }) }
     },
