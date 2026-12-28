@@ -523,6 +523,39 @@ describe('PiAiAdapter provider routing', () => {
     })
   })
 
+  it('keeps waiting while an installed transport confirms original execution progress', async () => {
+    const ctx = await harness('https://fleet-transport.example.test/v1', { streamIdleTimeoutMs: 20 })
+    const received = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<Response>()
+    let progress: (() => void) | undefined
+    ctx.on('llm-pi-ai/request-fetch', (_request, pulse) => {
+      progress = pulse
+      return async () => {
+        received.resolve()
+        return response.promise
+      }
+    })
+    const controller = new AbortController()
+    onTestFinished(async () => {
+      controller.abort()
+      response.resolve(new Response(null, { status: 503 }))
+      await ctx.fiber.dispose()
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const pending = assemble(ctx, { model: 'deepseek-flash', messages: [], signal: controller.signal })
+    await received.promise
+    await vi.advanceTimersByTimeAsync(15)
+    progress!()
+    await vi.advanceTimersByTimeAsync(15)
+    response.resolve(new Response(textEvents.map(event => `data: ${event}\n\n`).join(''), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    }))
+    vi.useRealTimers()
+    const result = await pending
+    expect(result.finish).toEqual({ kind: 'stop' })
+    expect(result.message.content).toEqual([{ type: 'text', text: 'hello' }])
+  })
+
   it('stops the SDK request when the adapter idle watchdog expires', async () => {
     const server = await mockServer([{ holdOpen: true }])
     const ctx = await harness(server.url, { streamIdleTimeoutMs: 20 })
