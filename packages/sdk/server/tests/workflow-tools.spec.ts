@@ -301,25 +301,50 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     tracker_instance_id: namespace.registry_instance_id, project_id: profileProject,
     catalog_target_id: profileTarget, profile_hash: profileHash }
   const chosenProfile = { id: profileTarget, profile_hash: profileHash, repository_id: sourceId, profile: { checks: ['build'] } }
+  const ciImages = [`registry.example/ci@sha256:${'a'.repeat(64)}`]
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding)).mockReturnValueOnce(response(sourceRepo))
-    .mockReturnValueOnce(response({ workspace: profileCard }))
+    .mockReturnValueOnce(response({ workspace: profileCard, ci_images: ciImages }))
     .mockReturnValueOnce(response({ items: [{ ...chosenProfile, id: sourceId }, chosenProfile] }))
   await expect(forgeSource.execute({ action: 'profiles' }, run(true)))
     .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ ...chosenProfile, development_workspace_id: profileWorkspace,
-      forge_instance_id: forgeInstanceId }) })
+      forge_instance_id: forgeInstanceId, ci_images: ciImages }) })
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
     argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'profiles', '--project', profileProject],
     env: { CICD_API_TOKEN: forgeToken },
   }))
+  const environments = [{ id: profileTarget, project_id: profileProject, purpose: 'stand_component' }]
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding)).mockReturnValueOnce(response(sourceRepo))
-    .mockReturnValueOnce(response({ workspace: { ...profileCard, tracker_project_id: sourceId } }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('accepted Tracker source')
+    .mockReturnValueOnce(response({ workspace: profileCard, ci_images: [] }))
+    .mockReturnValueOnce(response({ items: [chosenProfile] })).mockReturnValueOnce(response(environments))
+  await expect(forgeSource.execute({ action: 'environments' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(environments) })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'environment', 'list', '--project', profileProject],
+    env: { CICD_API_TOKEN: forgeToken },
+  }))
+  for (const action of ['profiles', 'environments']) {
+    text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding)).mockReturnValueOnce(response(sourceRepo))
+      .mockReturnValueOnce(response({ workspace: { ...profileCard, tracker_project_id: sourceId } }))
+    await expect(forgeSource.execute({ action }, run(true))).rejects.toThrow('accepted Tracker source')
+  }
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding)).mockReturnValueOnce(response(sourceRepo))
+    .mockReturnValueOnce(response({ workspace: profileCard, ci_images: [] }))
+    .mockReturnValueOnce(response({ items: [chosenProfile] }))
+  await expect(forgeSource.execute({ action: 'profiles' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify({ ...chosenProfile, development_workspace_id: profileWorkspace,
+      forge_instance_id: forgeInstanceId, ci_images: [] }) })
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding)).mockReturnValueOnce(response(sourceRepo))
+    .mockReturnValueOnce(response({ workspace: profileCard }))
+    .mockReturnValueOnce(response({ items: [chosenProfile] }))
+  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('no admitted CI image list')
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding)).mockReturnValueOnce(response(sourceRepo))
     .mockReturnValueOnce(response({ workspace: profileCard }))
     .mockReturnValueOnce(response({ items: [{ ...chosenProfile, profile_hash: 'c'.repeat(64) }] }))
   await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('profile changed')
   text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
   await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('active Analysis or Architecture')
+  text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
+  await expect(forgeSource.execute({ action: 'environments' }, run(true))).rejects.toThrow('active Analysis or Architecture')
 
 
 
