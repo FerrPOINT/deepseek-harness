@@ -78,6 +78,8 @@ The Compose health check authenticates to the private DSH endpoint with `fleet.t
 The Fleet endpoint becomes ready after the SDK worker initializes and confirms
 the durable run store. Both checks share one 60-second startup deadline.
 
+A PM discussion runs in a dedicated DSH runtime with its own `DSH_HOME`, working directory, and Bearer token. Set `discussion.baseURL` and `discussion.systemPrompt` in the Fleet descriptor and set `patches` to an empty list. The launcher uses `sdk-minimal` and advertises `discussion_profile` after verifying that the worker has registered zero tools. The discussion endpoint accepts conversational input and rejects Workflow assignments and research runs. The profile uses the approved model and supports signed AI Hub callbacks when configured.
+
 For a Workflow role, Fleet puts the selected variable names in `workflowEnvKeys`.
 DSH starts the worker with those installed values and publishes their
 `workflow_environment_sha256` proof in the authenticated capabilities response.
@@ -122,7 +124,8 @@ only that tool in the assigned run.
 
 For a signed AI Hub model, Fleet writes the approved callback origin into
 `hubCallbackOrigin` and selects the `fleet-hub` provider. Base mounts
-`/etc/dsh/hub-callback.json` with the credential for that generation.
+`hub-callback.json` next to the selected Fleet descriptor with that profile's
+callback credential.
 The worker publishes `signed_hub_callback` after registering the transport.
 Each request carries the native run ID and a stable request ID so Fleet can
 verify the accepted run and read the original result on retry. The pi-ai

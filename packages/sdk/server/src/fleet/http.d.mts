@@ -8,6 +8,8 @@ interface FleetDeployment {
   model: string
   workflowProof?: string
   workflowTools?: boolean
+  discussion?: boolean
+  signedHubCallback?: boolean
   researchPolicySha256?: string
   workspaceCommand?: {
     sha256: string
