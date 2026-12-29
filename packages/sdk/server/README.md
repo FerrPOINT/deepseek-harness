@@ -94,6 +94,10 @@ An admitted run's `project_workflow` tool uses explicit actions: `context` reads
 
 For Forge tools, the Tracker source binding identifies the workspace and repository for the current assignment. The Forge workspace supplies the Tracker namespace ID used to create or read linked pull requests. Developer and DevOps operations verify the active Forge session against the assignment and its saved Tracker source.
 
+For a queued or running prepare/check, use `forge_workspace` with `action: "wait"` and the original operation UUID. The existing Forge CLI waits up to 90 seconds per call. An unconfirmed operation continues under the same UUID; call wait again.
+
+For a failed prepare or check, call `forge_workspace` with `action: "operation"` and the original operation UUID. The diagnostic includes the latest attempt of an admitted failed job even when it has no log rows. Use its job ID and log cursor to read earlier logs.
+
 `task_tracker` with `action: "read_artifact"` returns a JSON object with `receipt` (verified Tracker reference and SHA-256 computed over the downloaded bytes), `size_bytes`, and `content` (credential-redacted text). Use the returned receipt as readback evidence and the content for the requested analysis. Parent-analysis reads preserve the same verified receipt.
 
 After the Developer's publication succeeds, call `forge_workspace` with `action: "publication"` and the original Forge `operation_id`. It reads the image artifact from the successful check in the active assignment and returns its immutable reference, source commit, artifact identifier and checksums for the Workflow report.

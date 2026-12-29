@@ -27,6 +27,12 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'fleet-workflow-continuation': { kind: 'fleet-workflow-continuation'; assignmentId: string; version: number }
+  }
+}
+
 export const name = 'fleet-workflow-tools'
 export const inject = ['tools', 'subprocess']
 
@@ -478,11 +484,13 @@ export function apply(ctx: Context) {
   if (forgeToken) {
     ctx.tools.register(defineTool({
       name: 'forge_workspace',
-      description: 'Use Forge and authenticated Git for the current Developer assignment. Use the shell to edit and commit local files.',
+      description: 'Use Forge and authenticated Git for the current Developer assignment. workspace and profiles confirm the assigned Forge instance, and workspace includes admitted ci_images. environments lists delivery targets for that exact repository configuration. pull_requests reads linked PRs and exact candidate head; create_pr reuses an existing open candidate PR or creates one. Use the shell to edit and commit local files.',
       parameters: {
         action: { type: 'string', required: true, enum: forgeActions,
-          description: 'After a publish check succeeds, use publication to read the immutable image artifact for the Workflow report.' },
-        operation_id: { type: 'string', description: 'Original Forge operation UUID for prepare, check, operation, or publication.' },
+          description: 'Use wait for a queued or running prepare/check with its original operation UUID. Each wait lasts up to 90 seconds; if the CLI reports the operation is still unconfirmed, call wait again with the same UUID. After a publish check succeeds, use publication to read the immutable image artifact for the Workflow report.' },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID for prepare, check, operation, wait, or publication. For a failed prepare or check, operation includes the latest job attempt diagnostic and available job logs.' },
+        job_id: { type: 'string', description: 'Select a failed job from operation.diagnostics.failed_jobs.' },
+        before: { type: 'integer', description: 'Read an earlier log page of the failed job before this sequence.' },
         expected_version: { type: 'integer', description: 'Expected workspace version for prepare or check.' },
         commit: { type: 'string', description: 'Full candidate SHA for push, prepare, or check.' },
         recipe: { type: 'string', description: 'Published Forge recipe for check.' },

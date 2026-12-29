@@ -1,21 +1,23 @@
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { FleetTaskScope } from './task-scope.mjs'
 
 export type CommandResult = { exit_code: number; output: string }
 type Execute = (argv: string[], env: SubprocessSpawnSpec['env'], input: string | undefined, signal: AbortSignal) =>
 Promise<CommandResult>
-type ForgeAction = 'workspace' | 'profiles' | 'remote_head' | 'push' | 'prepare' | 'check' | 'operation' | 'publication'
+type ForgeAction = 'workspace' | 'profiles' | 'environments' | 'remote_head' | 'push' | 'prepare' | 'check' | 'operation' | 'wait' | 'publication'
   | 'pull_requests' | 'create_pr'
 export const forgeActions: readonly ForgeAction[] = [
-  'workspace', 'profiles', 'remote_head', 'push', 'prepare', 'check', 'operation', 'publication', 'pull_requests', 'create_pr',
+  'workspace', 'profiles', 'environments', 'remote_head', 'push', 'prepare', 'check', 'operation', 'wait', 'publication', 'pull_requests', 'create_pr',
 ]
 export type ForgeArgs = {
   action: ForgeAction
   operation_id?: string
+  job_id?: string
+  before?: number
   expected_version?: number
   commit?: string
   recipe?: string
@@ -25,7 +27,6 @@ export type ForgeArgs = {
 
 const forge = '/usr/local/bin/cicd-cli'
 const git = '/usr/bin/git'
-const workspaceRoot = '/workspace'
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const sha = /^[a-f0-9]{40}$/
 const sha256 = /^[a-f0-9]{64}$/
@@ -103,6 +104,71 @@ function checkSession(detail: Record<string, unknown>, scope: FleetTaskScope, wo
 function list(value: unknown): Record<string, unknown>[] {
   if (!Array.isArray(value)) throw new Error('Forge returned no prepared source list')
   return value.map(record)
+}
+
+function operationSourceCommit(operation: Record<string, unknown>, card: Record<string, unknown>) {
+  const request = record(operation.request)
+  const source = request.action === 'prepare'
+    ? list(request.sources).find(item => item.repository_id === card.repository_id)?.commit
+    : request.source_commit
+  return string(source, sha, 'Forge operation has no assigned source commit')
+}
+
+/** Read a bounded log page from a failed prepare or check of the admitted session. */
+async function readFailedOperation(
+  args: ForgeArgs, operation: Record<string, unknown>, card: Record<string, unknown>,
+  session: Record<string, unknown>, cli: (options: string[]) => Promise<CommandResult>,
+): Promise<CommandResult> {
+  const request = record(operation.request)
+  if (operation.id !== args.operation_id || operation.workspace_id !== card.id || operation.actor_id !== session.actor_id
+    || operation.state !== 'failed' || (request.action !== 'check' && request.action !== 'prepare')
+    || !(Date.parse(String(operation.created_at)) >= Date.parse(String(session.started_at)))) {
+    throw new Error('Use a failed prepare or check from the current Developer session')
+  }
+  const commit = operationSourceCommit(operation, card)
+  const pipelineId = string(operation.pipeline_id, uuid, 'Failed Forge operation has no pipeline')
+  const detail = await cli(['pipeline', 'show', '--id', pipelineId])
+  if (detail.exit_code !== 0) return detail
+  const { pipeline, plan, stages } = record(JSON.parse(detail.output))
+  const savedPipeline = record(pipeline)
+  if (savedPipeline.id !== pipelineId || savedPipeline.project_id !== card.project_id
+    || savedPipeline.git_ref !== commit || record(plan).resolved_commit_sha !== commit) {
+    throw new Error('Forge operation pipeline differs from the assigned source')
+  }
+  const failed = list(stages).filter(stage => stage.pipeline_id === pipelineId).flatMap(stage =>
+    list(stage.jobs).filter(job => job.stage_id === stage.id && job.status === 'failed'))
+    .map(job => ({ id: string(job.id, uuid, 'Failed Forge job has no UUID'), name: job.name }))
+  const selected = args.job_id === undefined ? failed[0] : failed.find(job => job.id === args.job_id)
+  if (args.job_id !== undefined && !selected) throw new Error('Job is outside the failed operation')
+  if (!selected) return { exit_code: 0, output: JSON.stringify({ ...operation, diagnostics: { failed_jobs: failed } }) }
+  const options = ['job', 'logs-page', '--id', selected.id, '--limit', '30']
+  if (args.before !== undefined) {
+    if (!Number.isSafeInteger(args.before) || args.before < 1) throw new Error('Use a positive log sequence cursor')
+    options.push('--before', String(args.before))
+  }
+  const attempts = await cli(['job', 'attempts', '--id', selected.id])
+  if (attempts.exit_code !== 0) return attempts
+  const latest = list(JSON.parse(attempts.output)).reduce<Record<string, unknown> | undefined>((current, attempt) => {
+    if (attempt.job_id !== selected.id || !Number.isSafeInteger(attempt.attempt_no) || Number(attempt.attempt_no) < 1) {
+      throw new Error('Forge returned another job or an invalid attempt')
+    }
+    return !current || Number(attempt.attempt_no) > Number(current.attempt_no) ? attempt : current
+  }, undefined)
+  const latestAttempt = latest ? {
+    id: string(latest.id, uuid, 'Forge attempt has no UUID'), attempt_no: latest.attempt_no,
+    status: latest.status, exit_code: latest.exit_code,
+    error_tail: typeof latest.error_tail === 'string' ? latest.error_tail.slice(-4000) : null,
+  } : null
+  const logs = await cli(options)
+  if (logs.exit_code !== 0) return logs
+  const page = record(JSON.parse(logs.output))
+  const items = list(page.items).map(item => {
+    if (item.job_id !== selected.id) throw new Error('Forge returned another job log')
+    return { sequence: item.sequence, message: String(item.message).slice(-2000) }
+  })
+  return { exit_code: 0, output: JSON.stringify({ ...operation, diagnostics: {
+    failed_jobs: failed, job_id: selected.id, latest_attempt: latestAttempt, items, total: page.total, has_more_before: page.has_more_before,
+  } }) }
 }
 
 async function readPublication(
@@ -213,29 +279,118 @@ export async function executeForgeWorkspace(
   const cli = (options: string[], input?: string) => execute([forge, '--output', 'json', ...options], forgeEnv, input, signal)
   const found = await readAssignedForgeWorkspace(taskSource, scope, cli)
   if ('failure' in found) return found.failure
-  const { workspace, repository: repositoryId, details, card, response, trackerArgs } = found
+  const { workspace, repository: repositoryId, details, card, trackerArgs } = found
+  const workspaceRoot = posix.join('/workspace', workspace)
   const session = checkSession(details, scope, workspace, taskSource, context.stage)
   const workspaceCli = (action: string, options: string[] = []) =>
     cli(['dev-workspace', action, '--workspace', workspace, ...options])
-  if (args.action === 'workspace') return response
-
-  if (args.action === 'operation' || args.action === 'publication') {
-    const id = string(args.operation_id, uuid, 'Use the original Forge operation UUID')
-    const operation = await workspaceCli('operation', ['--operation-id', id])
-    if (args.action === 'operation' || operation.exit_code !== 0) return operation
-    return readPublication(id, record(JSON.parse(operation.output)), card, session, cli, signal)
+  if (args.action === 'workspace' || args.action === 'profiles' || args.action === 'environments') {
+    const repository = await cli(['repository', 'get', '--id', repositoryId])
+    if (repository.exit_code !== 0) return repository
+    const metadata = record(JSON.parse(repository.output))
+    const namespace = record(metadata.namespace)
+    const assignedNamespace = record(taskSource.namespace)
+    const instance = string(taskSource.forge_instance_id, uuid, 'Tracker returned no assigned Forge instance')
+    if (metadata.id !== repositoryId || metadata.forge_instance_id !== instance
+      || namespace.namespace_id !== assignedNamespace.namespace_id
+      || namespace.registry_instance_id !== assignedNamespace.registry_instance_id) {
+      throw new Error('Forge repository differs from the Tracker source binding')
+    }
+    if (args.action === 'workspace') {
+      return { exit_code: 0, output: JSON.stringify({ ...details, forge_instance_id: metadata.forge_instance_id }) }
+    }
+    if (args.action === 'environments') {
+      return cli(['environment', 'list', '--project', string(card.project_id, uuid, 'Forge returned no workspace project')])
+    }
+    const selected = await readAssignedForgeProfile(card, repositoryId, cli)
+    if ('failure' in selected) return selected.failure
+    return { exit_code: 0, output: JSON.stringify({ ...selected.profile, development_workspace_id: workspace,
+      forge_instance_id: metadata.forge_instance_id }) }
   }
-  if (args.action === 'pull_requests') return cli(['pr', 'for-task', ...trackerArgs])
-  if (args.action === 'create_pr') {
+
+  if (args.action === 'operation' || args.action === 'wait' || args.action === 'publication') {
+    const id = string(args.operation_id, uuid, 'Use the original Forge operation UUID')
+    let operation = await workspaceCli('operation', ['--operation-id', id])
+    if (operation.exit_code !== 0) return operation
+    let observed = record(JSON.parse(operation.output))
+    const current = (value: Record<string, unknown>) =>
+      value.id === id && value.workspace_id === workspace && value.actor_id === session.actor_id
+      && Date.parse(String(value.created_at)) >= Date.parse(String(session.started_at))
+      && ['check', 'prepare'].includes(String(record(value.request).action))
+    if (args.action === 'wait') {
+      if (args.job_id !== undefined || args.before !== undefined || !current(observed)) {
+        throw new Error('Wait requires a prepare or check from the current Developer session; use operation for log paging')
+      }
+      const sourceCommit = operationSourceCommit(observed, card)
+      if (!['succeeded', 'failed', 'unknown'].includes(String(observed.state))) {
+        operation = await workspaceCli('wait', ['--operation-id', id, '--timeout-seconds', '90'])
+        if (operation.exit_code !== 0) return operation
+        observed = record(JSON.parse(operation.output))
+        if (!current(observed) || operationSourceCommit(observed, card) !== sourceCommit) {
+          throw new Error('Forge returned another operation after waiting')
+        }
+      }
+    }
+    if (args.action !== 'publication') {
+      if (current(observed) && observed.state === 'failed' && observed.pipeline_id != null) {
+        return readFailedOperation(args, observed, card, session, cli)
+      }
+      if (args.job_id !== undefined || args.before !== undefined) throw new Error('Log paging requires a failed prepare or check from the current Developer session')
+      return operation
+    }
+    return readPublication(id, observed, card, session, cli, signal)
+  }
+  if (args.action === 'pull_requests' || args.action === 'create_pr') {
+    const sourceBranch = candidate.slice('refs/heads/'.length)
+    const targetBranch = base.slice('refs/heads/'.length)
+    const matchesCandidate = (pull: Record<string, unknown>) =>
+      pull.repository_id === repositoryId && pull.primary_tracker_instance_id === card.tracker_instance_id
+      && pull.primary_task_id === scope.tracker.task_id && pull.source_branch === sourceBranch
+      && pull.target_branch === targetBranch && pull.status === 'open'
+    const readHead = async (pull: Record<string, unknown>): Promise<CommandResult> => {
+      if (!matchesCandidate(pull) || typeof pull.id !== 'string' || !uuid.test(pull.id)
+        || !Number.isSafeInteger(pull.number) || Number(pull.number) < 1) {
+        throw new Error('Forge returned a pull request outside the assigned candidate')
+      }
+      const pinned = await cli(['pr', 'review-context', '--repository-id', repositoryId, '--number', String(pull.number)])
+      if (pinned.exit_code !== 0) return pinned
+      const proof = record(JSON.parse(pinned.output))
+      if (proof.pull_request_id !== pull.id) throw new Error('Forge review context differs from the linked pull request')
+      return { exit_code: 0, output: JSON.stringify({ ...pull,
+        head_sha: string(proof.head_sha, sha, 'Forge returned no exact PR head'),
+        base_sha: string(proof.base_sha, sha, 'Forge returned no exact PR base'),
+      }) }
+    }
+    const listed = await cli(['pr', 'for-task', ...trackerArgs])
+    if (listed.exit_code !== 0) return listed
+    const result = record(JSON.parse(listed.output))
+    const pulls = list(result.items)
+    if (args.action === 'pull_requests') {
+      const items = []
+      for (const pull of pulls) {
+        if (!matchesCandidate(pull)) {
+          items.push(pull)
+          continue
+        }
+        const pinned = await readHead(pull)
+        if (pinned.exit_code !== 0) return pinned
+        items.push(record(JSON.parse(pinned.output)))
+      }
+      return { exit_code: 0, output: JSON.stringify({ ...result, items }) }
+    }
+    // Reconcile an earlier create (including a lost response) before writing another PR.
+    const existing = pulls.filter(matchesCandidate).sort((a, b) => Number(a.number) - Number(b.number))[0]
+    if (existing) return readHead(existing)
     const repository = await cli(['repository', 'get', '--id', repositoryId])
     if (repository.exit_code !== 0) return repository
     const metadata = record(JSON.parse(repository.output))
     if (metadata.id !== repositoryId) throw new Error('Forge returned a different repository')
     const name = string(metadata.public_name, /^[\w.-]+\/[\w.-]+$/, 'Forge returned no qualified repository name')
     const title = string(args.title, /^[^\p{Cc}]{1,250}$/u, 'Use a nonempty pull request title')
-    return cli(['pr', 'create', '--repo', name, ...trackerArgs, '--title', title,
-      `--source-branch=${candidate.slice('refs/heads/'.length)}`, `--target-branch=${base.slice('refs/heads/'.length)}`,
-      '--from-file', '-'], args.description ?? '')
+    const created = await cli(['pr', 'create', '--repo', name, ...trackerArgs, '--title', title,
+      `--source-branch=${sourceBranch}`, `--target-branch=${targetBranch}`, '--from-file', '-'], args.description ?? '')
+    if (created.exit_code !== 0) return created
+    return readHead(record(JSON.parse(created.output)))
   }
 
   if (args.action === 'prepare' || args.action === 'check') {
@@ -249,6 +404,7 @@ export async function executeForgeWorkspace(
       const recipe = string(args.recipe, /^[\w.-]{1,128}$/, 'Use a published Forge recipe name')
       return workspaceCli('check', [...options, '--recipe', recipe, '--commit', commit])
     }
+    if (await realpath(workspaceRoot) !== workspaceRoot) throw new Error('Assigned Forge workspace directory has changed')
     const prepared = list(card.sources)
     if (!prepared.some(source => source.repository_id === repositoryId)) {
       throw new Error('Forge workspace has no prepared candidate repository')
@@ -266,7 +422,6 @@ export async function executeForgeWorkspace(
   const selected = await readAssignedForgeProfile(card, repositoryId, cli)
   if ('failure' in selected) return selected.failure
   const { profile } = selected
-  if (args.action === 'profiles') return { exit_code: 0, output: JSON.stringify(profile) }
   const source = list(profile.repositories).find(item => item.repository_id === repositoryId)
   if (!source) throw new Error('Forge profile has no candidate repository')
   const remote = new URL(String(source.clone_url))
@@ -289,7 +444,7 @@ export async function executeForgeWorkspace(
     const commit = string(args.commit, sha, 'Push the exact local candidate commit')
     const relative = string(source.checkout_path, relativeCheckout, 'Forge returned an invalid checkout path')
     if (relative.split('/').some(part => part === '.' || part === '..')) throw new Error('Forge checkout escapes the workspace')
-    const objects = join(workspaceRoot, relative, '.git', 'objects')
+    const objects = posix.join(workspaceRoot, relative, '.git', 'objects')
     if (await realpath(objects) !== objects) throw new Error('Forge checkout object directory has changed')
     const isolated = { ...env, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects }
     return await execute([...command, 'push', remote.href, `${commit}:${candidate}`],
