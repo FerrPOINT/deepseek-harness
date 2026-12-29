@@ -30,7 +30,7 @@ it('gives only the admitted creation card the bounded Tracker creation commands'
       stderr: { readFrom: () => ({ text: '', lossy: false }) },
     } }
   })
-  apply({ tools: { register: (tool: ToolDefinition, options: ToolRegistrationOptions) => {
+  apply({ on: vi.fn(), tools: { register: (tool: ToolDefinition, options: ToolRegistrationOptions) => {
     tools.set(tool.name, { tool, options }); return () => { tools.delete(tool.name) }
   } }, subprocess: { spawn } } as unknown as Context)
   const tool = tools.get('project_creation')!
@@ -79,7 +79,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
     collected: { stdout: { readFrom: text }, stderr: { readFrom: () => ({ text: '', lossy: false }) } },
   })
   const spawn = vi.fn(originalSpawn)
-  apply({ tools: { register }, subprocess: { spawn } } as unknown as Context)
+  apply({ on: vi.fn(), tools: { register }, subprocess: { spawn } } as unknown as Context)
   const tracker = tools.get('task_tracker')!
   const workflow = tools.get('project_workflow')!
   const forge = tools.get('forge_workspace')!
@@ -718,4 +718,54 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const foreignCompletion = { ...completion, fence: { ...completion.fence, assignment_version: 6 } }
   text.mockReturnValueOnce({ text: JSON.stringify({ current: foreignCompletion }), lossy: false })
   await expect(tracker.tool.execute({ action: 'read_completion' }, run(true))).rejects.toThrow('assigned execution')
+})
+
+
+it('continues an unfinished accepted technical phase once in the same native turn', async () => {
+  const agentId = '11111111-1111-4111-8111-111111111111'
+  vi.stubEnv('FLEET_AGENT_ID', agentId)
+  vi.stubEnv('TASKTRACKER_TOKEN', 'fixture-tracker-token')
+  vi.stubEnv('PROJECT_WORKFLOW_API_TOKEN', 'fixture-workflow-token')
+  const task = { workflow: 'SDLC-10', tracker: {
+    task_id: '22222222-2222-4222-8222-222222222222', project_id: '33333333-3333-4333-8333-333333333333',
+    agent_id: agentId, assignment_id: '44444444-4444-4444-8444-444444444444', execution_id: '55555555-5555-4555-8555-555555555555',
+    machine_subject: '66666666-6666-4666-8666-666666666666', tracker_instance_id: 'fixture', assignment_version: 7,
+  } }
+  const accepted = { interaction_protocol: 'configured-cli-v1', task: task.workflow, business_task_ref: task.tracker.task_id,
+    assignment_ref: task.tracker.assignment_id, concrete_agent_ref: agentId, verdict: 'PASS', status: 'active', complete: false,
+    version: 2, phase_code: 'SECOND', current_phase_code: 'FIRST', next_phase_code: 'SECOND' }
+  const active = { stage: 'Development', status: 'InProgress', waiting_reason: null, assignment: { ...task.tracker, version: 7 } }
+  let tracker = active as Record<string, unknown>, workflow = accepted as Record<string, unknown>
+  const spawn = vi.fn((spec: SubprocessSpawnSpec) => ({ done: Promise.resolve({ exitCode: 0 }), collected: {
+    stdout: { readFrom: () => ({ text: JSON.stringify(spec.argv[0]?.endsWith('task-tracker') ? tracker : workflow), lossy: false }) },
+    stderr: { readFrom: () => ({ text: '', lossy: false }) },
+  } }))
+  const on = vi.fn()
+  apply({ on, tools: { register: vi.fn() }, subprocess: { spawn } } as unknown as Context)
+  const hook = on.mock.calls.find(([name]) => name === 'agent/turn-stopping')![1]
+  const events = (result: Record<string, unknown> = accepted, continued = false) => [
+    { type: 'agent/inbox/spliced', data: { target: 'next-turn', inserted: [{ source: { kind: 'user', fleetRun: { deploymentId: agentId, taskScope: task } } }] } },
+    { type: 'tool/call', data: { turn: 1, name: 'project_workflow', callId: 'report', arguments: '{"action":"report"}' } },
+    { type: 'tool/result', data: { turn: 1, message: { toolCallId: 'report', content: [{ type: 'text', text: JSON.stringify(result) }] } } },
+    ...(continued ? [{ type: 'user/message', data: { source: { kind: 'fleet-workflow-continuation', assignmentId: task.tracker.assignment_id, version: 2 } } }] : []),
+  ]
+  const steer = vi.fn(), signal = new AbortController().signal
+  const stop = async (rows: unknown[]) => hook({ turn: 1, signal, agent: { steer, session: {
+    id: 'fleet-run-' + 'a'.repeat(64), ownEvents: () => rows,
+  } } })
+  await stop(events())
+  expect(steer).toHaveBeenCalledTimes(1)
+  expect(steer.mock.calls[0]![0].source).toEqual({ kind: 'fleet-workflow-continuation', assignmentId: task.tracker.assignment_id, version: 2 })
+  expect(spawn).toHaveBeenCalledTimes(2)
+  await stop(events(accepted, true))
+  await stop(events({ ...accepted, verdict: 'PARTIAL' }))
+  await stop(events({ ...accepted, assignment_ref: 'foreign' }))
+  await stop(events({ ...accepted, complete: true, status: 'done' }))
+  expect(spawn).toHaveBeenCalledTimes(2)
+  tracker = { ...active, stage: 'Draft' }; await stop(events())
+  tracker = { ...active, waiting_reason: 'critical_business_question_held' }; await stop(events())
+  tracker = { ...active, status: 'Ready' }; await stop(events())
+  tracker = { ...active, assignment: { ...active.assignment, assignment_id: 'changed' } }; await stop(events())
+  tracker = active; workflow = { ...accepted, version: 3 }; await stop(events())
+  expect(steer).toHaveBeenCalledTimes(1)
 })
