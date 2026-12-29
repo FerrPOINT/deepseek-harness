@@ -262,7 +262,7 @@ export function apply(ctx: Context) {
     if (tracker.exit_code !== 0) return
     const context = object(tracker.output)
     if (!matchesAssignment(context.assignment, scope, 'version')
-      || typeof context.stage !== 'string' || context.stage === 'Draft'
+      || typeof context.stage !== 'string'
       || context.status !== 'InProgress' || context.waiting_reason != null) return
     const workflow = await execute([workflowProgram, '--json', 'step', `--task=${scope.workflow}`], workflowEnv, undefined, signal)
     if (workflow.exit_code !== 0) return
@@ -413,15 +413,6 @@ export function apply(ctx: Context) {
         || typeof binding.forge_instance_id !== 'string' || !uuidPattern.test(binding.forge_instance_id)
         || typeof binding.base_ref !== 'string' || !binding.base_ref.startsWith('refs/heads/')) {
         throw new Error('Tracker returned no verified repository for this assignment')
-      }
-      if (args.action === 'profiles') {
-        const cli = (options: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', ...options],
-          { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
-        const found = await readAssignedForgeWorkspace(binding, scope, cli)
-        if ('failure' in found) return found.failure
-        const selected = await readAssignedForgeProfile(found.card, found.repository, cli)
-        if ('failure' in selected) return selected.failure
-        return { exit_code: 0, output: JSON.stringify(selected.profile) }
       }
       const repository = await cli(['get', '--id', binding.repository_id])
       if (repository.exit_code !== 0) return repository

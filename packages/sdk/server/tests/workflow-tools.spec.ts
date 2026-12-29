@@ -321,61 +321,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
   await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('active Analysis or Architecture')
 
-  const profileWorkspace = '77777777-7777-4777-8777-777777777777'
-  const profileProject = '77777777-8777-4777-8777-777777777777'
-  const profileTarget = '77777777-9777-4777-8777-777777777777'
-  const profileHash = 'b'.repeat(64)
-  const profileBinding = { binding: { ...source.binding, development_workspace_id: profileWorkspace } }
-  const profileCard = { id: profileWorkspace, repository_id: sourceId, tracker_project_id: scope.tracker.project_id,
-    tracker_instance_id: namespace.registry_instance_id, project_id: profileProject,
-    catalog_target_id: profileTarget, profile_hash: profileHash }
-  const chosenProfile = { id: profileTarget, profile_hash: profileHash, repository_id: sourceId, profile: { checks: ['build'] } }
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: profileCard }))
-    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, id: sourceId }, chosenProfile] }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true)))
-    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(chosenProfile) })
-  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
-    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'profiles', '--project', profileProject],
-    env: { CICD_API_TOKEN: forgeToken },
-  }))
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: { ...profileCard, tracker_project_id: sourceId } }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('accepted Tracker source')
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: profileCard }))
-    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, profile_hash: 'c'.repeat(64) }] }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('profile changed')
-  text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('active Analysis or Architecture')
 
-  const profileWorkspace = '77777777-7777-4777-8777-777777777777'
-  const profileProject = '77777777-8777-4777-8777-777777777777'
-  const profileTarget = '77777777-9777-4777-8777-777777777777'
-  const profileHash = 'b'.repeat(64)
-  const profileBinding = { binding: { ...source.binding, development_workspace_id: profileWorkspace } }
-  const profileCard = { id: profileWorkspace, repository_id: sourceId, tracker_project_id: scope.tracker.project_id,
-    tracker_instance_id: namespace.registry_instance_id, project_id: profileProject,
-    catalog_target_id: profileTarget, profile_hash: profileHash }
-  const chosenProfile = { id: profileTarget, profile_hash: profileHash, repository_id: sourceId, profile: { checks: ['build'] } }
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: profileCard }))
-    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, id: sourceId }, chosenProfile] }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true)))
-    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(chosenProfile) })
-  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
-    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'profiles', '--project', profileProject],
-    env: { CICD_API_TOKEN: forgeToken },
-  }))
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: { ...profileCard, tracker_project_id: sourceId } }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('accepted Tracker source')
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: profileCard }))
-    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, profile_hash: 'c'.repeat(64) }] }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('profile changed')
-  text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('active Analysis or Architecture')
 
   const deployedChild = {
     task_id: '88888888-8888-4888-8888-888888888888',
@@ -416,61 +362,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce(response(planning))
   await expect(forgeSource.execute(deliveredFile, run(true))).rejects.toThrow('Deployment task selection requires parent verification')
 
-  const profileWorkspace = '77777777-7777-4777-8777-777777777777'
-  const profileProject = '77777777-8777-4777-8777-777777777777'
-  const profileTarget = '77777777-9777-4777-8777-777777777777'
-  const profileHash = 'b'.repeat(64)
-  const profileBinding = { binding: { ...source.binding, development_workspace_id: profileWorkspace } }
-  const profileCard = { id: profileWorkspace, repository_id: sourceId, tracker_project_id: scope.tracker.project_id,
-    tracker_instance_id: namespace.registry_instance_id, project_id: profileProject,
-    catalog_target_id: profileTarget, profile_hash: profileHash }
-  const chosenProfile = { id: profileTarget, profile_hash: profileHash, repository_id: sourceId, profile: { checks: ['build'] } }
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: profileCard }))
-    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, id: sourceId }, chosenProfile] }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true)))
-    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(chosenProfile) })
-  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
-    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'profiles', '--project', profileProject],
-    env: { CICD_API_TOKEN: forgeToken },
-  }))
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: { ...profileCard, tracker_project_id: sourceId } }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('accepted Tracker source')
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: profileCard }))
-    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, profile_hash: 'c'.repeat(64) }] }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('profile changed')
-  text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('active Analysis or Architecture')
 
-  const profileWorkspace = '77777777-7777-4777-8777-777777777777'
-  const profileProject = '77777777-8777-4777-8777-777777777777'
-  const profileTarget = '77777777-9777-4777-8777-777777777777'
-  const profileHash = 'b'.repeat(64)
-  const profileBinding = { binding: { ...source.binding, development_workspace_id: profileWorkspace } }
-  const profileCard = { id: profileWorkspace, repository_id: sourceId, tracker_project_id: scope.tracker.project_id,
-    tracker_instance_id: namespace.registry_instance_id, project_id: profileProject,
-    catalog_target_id: profileTarget, profile_hash: profileHash }
-  const chosenProfile = { id: profileTarget, profile_hash: profileHash, repository_id: sourceId, profile: { checks: ['build'] } }
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: profileCard }))
-    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, id: sourceId }, chosenProfile] }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true)))
-    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(chosenProfile) })
-  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
-    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'profiles', '--project', profileProject],
-    env: { CICD_API_TOKEN: forgeToken },
-  }))
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: { ...profileCard, tracker_project_id: sourceId } }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('accepted Tracker source')
-  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
-    .mockReturnValueOnce(response({ workspace: profileCard }))
-    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, profile_hash: 'c'.repeat(64) }] }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('profile changed')
-  text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
-  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('active Analysis or Architecture')
 
   const wikiProject = tools.get('wiki_project')!.tool
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response({ spaces: [{ key: 'other', name: 'Other' }] }))
@@ -969,10 +861,13 @@ it('continues an unfinished accepted technical phase once in the same native tur
   await stop(events({ ...accepted, assignment_ref: 'foreign' }))
   await stop(events({ ...accepted, complete: true, status: 'done' }))
   expect(spawn).toHaveBeenCalledTimes(2)
-  tracker = { ...active, stage: 'Draft' }; await stop(events())
+  tracker = { ...active, stage: 'Draft', waiting_reason: 'waiting_for_owner_confirmation' }; await stop(events())
   tracker = { ...active, waiting_reason: 'critical_business_question_held' }; await stop(events())
   tracker = { ...active, status: 'Ready' }; await stop(events())
   tracker = { ...active, assignment: { ...active.assignment, assignment_id: 'changed' } }; await stop(events())
   tracker = active; workflow = { ...accepted, version: 3 }; await stop(events())
   expect(steer).toHaveBeenCalledTimes(1)
+  tracker = { ...active, stage: 'CustomImplementation' }; workflow = accepted
+  await stop(events())
+  expect(steer).toHaveBeenCalledTimes(2)
 })
