@@ -321,6 +321,34 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
   await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('active Analysis or Architecture')
 
+  const profileWorkspace = '77777777-7777-4777-8777-777777777777'
+  const profileProject = '77777777-8777-4777-8777-777777777777'
+  const profileTarget = '77777777-9777-4777-8777-777777777777'
+  const profileHash = 'b'.repeat(64)
+  const profileBinding = { binding: { ...source.binding, development_workspace_id: profileWorkspace } }
+  const profileCard = { id: profileWorkspace, repository_id: sourceId, tracker_project_id: scope.tracker.project_id,
+    tracker_instance_id: namespace.registry_instance_id, project_id: profileProject,
+    catalog_target_id: profileTarget, profile_hash: profileHash }
+  const chosenProfile = { id: profileTarget, profile_hash: profileHash, repository_id: sourceId, profile: { checks: ['build'] } }
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
+    .mockReturnValueOnce(response({ workspace: profileCard }))
+    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, id: sourceId }, chosenProfile] }))
+  await expect(forgeSource.execute({ action: 'profiles' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(chosenProfile) })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'profiles', '--project', profileProject],
+    env: { CICD_API_TOKEN: forgeToken },
+  }))
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
+    .mockReturnValueOnce(response({ workspace: { ...profileCard, tracker_project_id: sourceId } }))
+  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('accepted Tracker source')
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
+    .mockReturnValueOnce(response({ workspace: profileCard }))
+    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, profile_hash: 'c'.repeat(64) }] }))
+  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('profile changed')
+  text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
+  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('active Analysis or Architecture')
+
   const wikiProject = tools.get('wiki_project')!.tool
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response({ spaces: [{ key: 'other', name: 'Other' }] }))
     .mockReturnValueOnce(response({ projects: [{ lifecycle: { project: { project_id: sourceId }, archived: false } }], has_more: false }))
@@ -590,6 +618,39 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
         ...scope.tracker, version: 7, stage: 'Development', source: developerContext.source_binding,
       } },
   }
+  const review = tools.get('forge_review')!.tool
+  const reviewContext = { ...current, stage: 'Review', status: 'InProgress', previous_result_id: repository, source_binding: null }
+  const reviewSource = {
+    state: 'bound',
+    binding: developerContext.source_binding,
+    current: { receipt: {
+      task: { task_id: scope.tracker.task_id, stage: 'Review', status: 'InProgress', previous_result_id: repository },
+      assignment: { ...scope.tracker, fencing_token: 7 },
+    } },
+  }
+  const pullRequests = { items: [{ id: leaseId, repository_id: repository, number: 2, status: 'open' }] }
+  spawn.mockClear()
+  text.mockReturnValueOnce(response(reviewContext)).mockReturnValueOnce(response(reviewSource))
+    .mockReturnValueOnce(response({ workspace: forgeDetails.workspace })).mockReturnValueOnce(response(pullRequests))
+  await expect(review.execute({ action: 'pull_requests' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(pullRequests) })
+  expect(spawn).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    argv: ['/usr/local/bin/task-tracker', 'sdlc', 'source', '--task', scope.tracker.task_id],
+    env: { TASKTRACKER_TOKEN: trackerToken },
+  }))
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'pr', 'for-task', '--tracker-instance-id', forgeTrackerInstance,
+      '--task-id', scope.tracker.task_id], env: { CICD_API_TOKEN: forgeToken },
+  }))
+
+  spawn.mockClear()
+  const staleSource = { ...reviewSource, current: { receipt: { ...reviewSource.current.receipt,
+    assignment: { ...reviewSource.current.receipt.assignment, fencing_token: 8 },
+  } } }
+  text.mockReturnValueOnce(response(reviewContext)).mockReturnValueOnce(response(staleSource))
+  await expect(review.execute({ action: 'pull_requests' }, run(true))).rejects.toThrow('active delivery assignment')
+  expect(spawn).toHaveBeenCalledTimes(2)
+
   spawn.mockClear()
   await expect(forge.tool.execute({ action: 'workspace' }, run(false))).rejects.toThrow('No Fleet task assignment')
   await expect(forge.tool.execute({ action: 'workspace' }, run(true))).rejects.toThrow('No Forge session')

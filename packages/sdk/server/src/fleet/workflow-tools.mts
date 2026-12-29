@@ -21,6 +21,12 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'fleet-workflow-continuation': { kind: 'fleet-workflow-continuation'; assignmentId: string; version: number }
+  }
+}
+
 export const name = 'fleet-workflow-tools'
 export const inject = ['tools', 'subprocess']
 
@@ -315,6 +321,23 @@ export function apply(ctx: Context) {
     },
   }), { when: ({ agent }: ToolActivationContext) => creationScopeFor(agent, FLEET_AGENT_ID) !== undefined })
 
+  async function readActiveDeliverySource(scope: FleetTaskScope, context: Record<string, unknown>, signal: AbortSignal) {
+    const response = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
+    if (response.exit_code !== 0) return { failure: response } as const
+    const source = object(response.output)
+    const binding = source.binding
+    const receipt = isObject(source.current) ? source.current.receipt : undefined
+    if (source.state !== 'bound' || !isObject(binding) || binding.task_id !== scope.tracker.task_id
+      || binding.root_task_id !== scope.tracker.task_id || binding.project_id !== scope.tracker.project_id
+      || binding.tracker_instance_id !== scope.tracker.tracker_instance_id || !isObject(receipt)
+      || !matchesAssignment(receipt.assignment, scope, 'fencing_token')
+      || !isObject(receipt.task) || receipt.task.task_id !== scope.tracker.task_id || receipt.task.stage !== context.stage
+      || receipt.task.status !== 'InProgress' || receipt.task.previous_result_id !== context.previous_result_id) {
+      throw new Error('Tracker source differs from the active delivery assignment')
+    }
+    return { binding, task: receipt.task } as const
+  }
+
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
     description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the verified Forge instance and current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. The source record confirms the Forge instance, exact commit, base commit and merge base. Use profiles to read the selected published workspace profile and the verified development_workspace_id for this assignment.',
@@ -340,6 +363,15 @@ export function apply(ctx: Context) {
         || typeof binding.forge_instance_id !== 'string' || !uuidPattern.test(binding.forge_instance_id)
         || typeof binding.base_ref !== 'string' || !binding.base_ref.startsWith('refs/heads/')) {
         throw new Error('Tracker returned no verified repository for this assignment')
+      }
+      if (args.action === 'profiles') {
+        const cli = (options: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', ...options],
+          { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
+        const found = await readAssignedForgeWorkspace(binding, scope, cli)
+        if ('failure' in found) return found.failure
+        const selected = await readAssignedForgeProfile(found.card, found.repository, cli)
+        if ('failure' in selected) return selected.failure
+        return { exit_code: 0, output: JSON.stringify(selected.profile) }
       }
       const cli = (arguments_: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', ...arguments_],
         { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
@@ -448,8 +480,9 @@ export function apply(ctx: Context) {
       name: 'forge_workspace',
       description: 'Use Forge and authenticated Git for the current Developer assignment. Use the shell to edit and commit local files.',
       parameters: {
-        action: { type: 'string', required: true, enum: forgeActions },
-        operation_id: { type: 'string', description: 'Original Forge operation UUID for prepare, check, or operation lookup.' },
+        action: { type: 'string', required: true, enum: forgeActions,
+          description: 'After a publish check succeeds, use publication to read the immutable image artifact for the Workflow report.' },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID for prepare, check, operation, or publication.' },
         expected_version: { type: 'integer', description: 'Expected workspace version for prepare or check.' },
         commit: { type: 'string', description: 'Full candidate SHA for push, prepare, or check.' },
         recipe: { type: 'string', description: 'Published Forge recipe for check.' },
@@ -474,8 +507,8 @@ export function apply(ctx: Context) {
           description: 'Tester uses candidate first to read the accepted Reviewer and Developer results.' },
         repository_id: { type: 'string', description: 'Forge repository UUID returned by pull_requests.' },
         number: { type: 'integer', description: 'Pull request number returned by pull_requests.' },
-        base_sha: { type: 'string', description: 'Exact base SHA returned by context.' },
-        head_sha: { type: 'string', description: 'Exact head SHA returned by context.' },
+        base_sha: { type: 'string', description: 'Exact base SHA from context. Supply both base_sha and head_sha for patch, checks, pipeline, artifacts, tree, blob, and comment.' },
+        head_sha: { type: 'string', description: 'Exact head SHA from context. Supply it with base_sha for revision-bound actions.' },
         commit: { type: 'string', description: 'Exact commit from context for tree or blob.' },
         path: { type: 'string', description: 'Exact repository path, required for blob and optional for tree or patch.' },
         offset: { type: 'integer', description: 'Next byte offset for patch, or item offset for checks, comments, or tree.' },
@@ -493,22 +526,27 @@ export function apply(ctx: Context) {
         const cli = (options: string[], input?: string) => execute(
           ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, input, exec.signal)
         const context = currentContext(current.output, scope)
+        const readSource = () => readActiveDeliverySource(scope, context, exec.signal)
         if (context.stage === 'Testing' && context.status === 'InProgress' && !scope.tracker.forge_session_id) {
           const input = await reviewedCandidate(scope, context.previous_result_id, exec.signal)
           if ('failure' in input) return input.failure
-          return executeForgeReview(args, scope, context, cli, redact, input)
+          return executeForgeReview(args, scope, context, readSource, cli, redact, input)
         }
-        return executeForgeReview(args, scope, context, cli, redact)
+        return executeForgeReview(args, scope, context, readSource, cli, redact)
       },
     }), { when: withoutCheckout })
     if (wikiToken) ctx.tools.register(defineTool({
       name: 'forge_delivery',
-      description: 'Read the accepted candidate, Wiki plan and Forge receipts. Submit or reconcile the published recipe for the active DevOps assignment.',
+      description: 'Read the accepted candidate, published Wiki document (plan returns body_markdown and current_revision), and instructions from the tested repository (source_tree/source_blob). Verify these before merge and delivery; runtime_get reads an HTTP path on the deployed stand using the original successful Forge operation. It returns HTTP status, complete body byte count and SHA-256, and an explicitly marked body preview. Deploy returns the original operation when the accepted publication is already running or deployed; always use the operation UUID returned by Forge.',
       parameters: {
         action: { type: 'string', required: true, enum: deliveryActions },
-        operation_id: { type: 'string', description: 'Original Forge operation UUID for deploy, operation, or reconcile.' },
+        environment_id: { type: 'string', description: 'Registered stand component UUID for configure_environment.' },
+        document: { type: 'string', description: 'Kubernetes target JSON from the tested repository instructions; use the exact stand_binding cluster, namespace and release.' },
+        operation_id: { type: 'string', description: 'Original Forge operation UUID for deploy, operation, reconcile, or runtime_get.' },
         expected_version: { type: 'integer', description: 'Expected workspace version returned by workspace.' },
         recipe: { type: 'string', description: 'Published Forge delivery recipe from the workspace profile and Wiki plan.' },
+        path: { type: 'string', description: 'Relative accepted repository path for source_tree/source_blob; absolute request path for runtime_get.' },
+        offset: { type: 'integer', description: 'Zero-based source tree item offset.' },
       },
       output,
       timeoutMs: 120000,
@@ -531,21 +569,14 @@ export function apply(ctx: Context) {
         const candidate = await reviewedCandidate(scope, tester.previous_result_id, signal)
         if ('failure' in candidate) return candidate.failure
         if (candidate.reviewer.cycle !== tester.cycle) throw new Error('Accepted Tester and Reviewer results differ in cycle')
-        const sourced = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
-        if (sourced.exit_code !== 0) return sourced
-        const source = object(sourced.output)
-        const binding = source.binding
-        const receipt = isObject(source.current) ? source.current.receipt : undefined
-        if (source.state !== 'bound' || !isObject(binding) || binding.task_id !== scope.tracker.task_id
-          || binding.root_task_id !== scope.tracker.task_id || binding.project_id !== scope.tracker.project_id
-          || binding.tracker_instance_id !== scope.tracker.tracker_instance_id || !isObject(receipt)
-          || !matchesAssignment(receipt.assignment, scope, 'fencing_token')
-          || !isObject(receipt.task) || receipt.task.stage !== 'Deployment' || receipt.task.status !== 'InProgress'
-          || receipt.task.cycle !== tester.cycle || receipt.task.previous_result_id !== tester.result_id) {
+        const source = await readActiveDeliverySource(scope, context, signal)
+        if ('failure' in source) return source.failure
+        if (source.task.cycle !== tester.cycle || source.task.previous_result_id !== tester.result_id) {
           throw new Error('Tracker source differs from the active DevOps assignment')
         }
-        const forge = (options: string[]) => execute(
-          ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, undefined, signal)
+        const { binding } = source
+        const forge = (options: string[], input?: string) => execute(
+          ['/usr/local/bin/cicd-cli', '--output', 'json', ...options], { CICD_API_TOKEN: forgeToken }, input, signal)
         const readPlan = () => {
           const namespace = binding.namespace
           if (!isObject(namespace) || typeof namespace.namespace_id !== 'string'
@@ -553,7 +584,7 @@ export function apply(ctx: Context) {
           return execute(['/usr/local/bin/wiki', 'doc', 'get', `devops-delivery-${scope.tracker.project_id.replaceAll('-', '')}`],
             { WIKI_TOKEN: wikiToken, WIKI_DELIVERY_TASK: scope.tracker.task_id, WIKI_DELIVERY_NAMESPACE: namespace.namespace_id }, undefined, signal)
         }
-        return executeForgeDelivery(args, scope, binding, { tester, ...candidate }, forge, readPlan)
+        return executeForgeDelivery(args, scope, binding, { tester, ...candidate }, forge, readPlan, signal)
       },
     }), { when: withoutCheckout })
   }

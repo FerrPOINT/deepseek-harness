@@ -16,7 +16,7 @@ it('keeps review evidence on the linked PR and revision and reads a complete UTF
   const trackerNamespace = '77777777-7777-4777-8777-777777777777'
   const source = { task_id: task, project_id: id, tracker_instance_id: id, development_workspace_id: workspace, repository_id: repository }
   const card = { id: workspace, repository_id: repository, tracker_project_id: id, tracker_instance_id: trackerNamespace }
-  const context = { stage: 'Review', status: 'InProgress', source_binding: source }
+  const context = { stage: 'Review', status: 'InProgress' }
   const patch = ['a'.repeat(24 * 1024 - 1) + '⇢', 'last line', ''].join('\n')
   const respond = (value: object) => ({ exit_code: 0, output: JSON.stringify(value) })
   const cli = vi.fn(async (options: string[], input?: string) => {
@@ -32,7 +32,7 @@ it('keeps review evidence on the linked PR and revision and reads a complete UTF
     }
   })
   const run = (args: Parameters<typeof executeForgeReview>[0], stage = context) =>
-    executeForgeReview(args, scope, stage, cli, value => value)
+    executeForgeReview(args, scope, stage, async () => ({ binding: source }), cli, value => value)
   const target = { repository_id: repository, number: 2, ...review }
 
   await expect(run({ action: 'pull_requests' }, { ...context, stage: 'Development' }))
@@ -94,11 +94,13 @@ it('gives Tester read-only Forge evidence from the accepted candidate commit and
     pulls: [{ repository_id: repository, pull_request_id: pr, head_sha: head }] }
   let visibleHead = head
   let pipelineCommit = head
+  let checkCommit = head
+  const checkPage = () => ({ items: [{ pipeline_id: pipeline, commit_sha: checkCommit, status: 'success' }], total: 1 })
   const cli = vi.fn(async (options: string[]) => {
     switch (options[1]) {
       case 'for-task': return response({ items: [{ id: pr, repository_id: repository, number: 2 }] })
       case 'review-context': return response({ pull_request_id: pr, base_sha: base, head_sha: visibleHead })
-      case 'checks': return response([{ pipeline_id: pipeline, commit_sha: head, status: 'success' }])
+      case 'checks': return response(checkPage())
       case 'show': return options[0] === 'dev-workspace'
         ? response({ workspace: card }) : response({ ...details, plan: { resolved_commit_sha: pipelineCommit } })
       case 'list': return response([{ job_id: job, sha256: 'd'.repeat(64) }])
@@ -106,10 +108,15 @@ it('gives Tester read-only Forge evidence from the accepted candidate commit and
     }
   })
   const run = (args: Parameters<typeof executeForgeReview>[0]) =>
-    executeForgeReview(args, scope, { stage: 'Testing', status: 'InProgress', source_binding: source }, cli, value => value, candidate)
+    executeForgeReview(args, scope, { stage: 'Testing', status: 'InProgress' },
+      async () => ({ binding: source }), cli, value => value, candidate)
   await expect(run({ action: 'candidate' })).resolves.toEqual(response({ reviewer: candidate.reviewer, developer: candidate.developer }))
   await expect(run({ action: 'comment', ...target })).rejects.toThrow('Only the active Reviewer')
   expect(cli).not.toHaveBeenCalled()
+  await expect(run({ action: 'checks', ...target })).resolves.toEqual(response(checkPage()))
+  checkCommit = '0'.repeat(40)
+  await expect(run({ action: 'checks', ...target })).rejects.toThrow('checks do not match')
+  checkCommit = head
   await expect(run({ action: 'pipeline', ...target, pipeline_id: job })).rejects.toThrow('candidate check page')
   await expect(run({ action: 'artifacts', ...target, pipeline_id: pipeline, job_id: stage })).rejects.toThrow('candidate pipeline')
   expect(cli.mock.calls.some(([options]) => options[0] === 'artifact')).toBe(false)
