@@ -6,6 +6,8 @@
 
 ## 镜像
 
+托管 PDLC 发布使用共享 `pdlc-runtime` 分支上已审核的提交，为所有 DSH 角色构建同一镜像并记录其摘要。Fleet 和 Base 提供各角色现有的配置、凭据和授权工具。
+
 在锁定的发布构建依赖已安装的 DSH 检出目录中，使用 Dockerfile 固定的 Node 运行时准备新的构建上下文。将记录的源码修订版本作为镜像构建参数。将已验收的 Linux AMD64 Base 构建中 `fleet-cli-validated` 目标的导出结果作为 `fleet-cli-source`。该目标提供 Tracker、Forge、Wiki 和 Workflow 二进制文件。DSH 镜像安装这些程序在 Debian 上的运行依赖，并安装 Tracker skill（技能）处理 JSON 所用的 `jq`。构建在禁用网络的条件下检查 CLI（命令行界面）可用性、Tracker 附件分页与任务分解，以及 Workflow 后台运行支持。将 CLI 产物的源码修订版本和摘要写入 DSH 构建凭据。[Base Fleet CLI 构建](https://github.com/FerrPOINT/services-base/blob/main/deploy/FLEET_HERMES.md)
 
 通过摘要指定已验收的 Linux AMD64 Base 运行时，作为 `workspace-operator-runtime`。DSH 镜像复制已安装的工作区操作器，并在目标镜像中验证该文件可执行。将运行时摘要写入同一份构建凭据。

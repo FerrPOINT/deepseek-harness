@@ -88,9 +88,17 @@ Stdout 只承载 JSON-RPC 帧，客户端可以逐字节解析；诊断信息应
 
 服务器在 Session 的原生收件箱事件通过持久化检查点后确认接纳。后续读取仍然能看到该事件，包括输入已被领取或 SDK 进程重启后。重放已保存的回执不会发送新的输入，也不会重新打开 Session。Fleet 管理的 Session ID 使用保留前缀 `fleet-run-`。
 
+`task_tracker` 的 `read_artifact` 操作返回 JSON 对象，其中 `receipt` 包含已验证的 Tracker 引用和下载字节的 SHA-256，`size_bytes` 是文件大小，`content` 是已遮盖凭据的文本。使用回执作为读取证据，使用内容完成指定分析。读取父任务分析时保留同一已验证回执。
+
 获准运行的 `project_workflow` 工具使用显式操作：`context` 读取当前阶段；`receipt` 根据原始 `operation_key` 读取回执；`report` 提交准确的阶段版本、操作键，以及具有五个必填同级字段的报告对象：`request`、`decisions`、`assumptions`、`unresolved`、`artifacts`。工具构建并序列化标准 PhaseReport，再传递给配置的 Workflow CLI。
 
+如果已接受的报告推进了活动中的 Workflow，原生轮次结束钩子读取准确的当前指派和阶段。当指派仍可执行时，每个已接受版本最多继续同一轮次一次。Tracker 的等待原因、已变更的指派，以及终止或未解决的 Workflow 结果都会阻止继续执行。
+
 对 Forge 工具，Tracker 源绑定指定当前任务的工作区和仓库。Forge 工作区提供创建或读取关联拉取请求所需的 Tracker 命名空间 ID。开发和运维操作都根据当前任务及已保存的 Tracker 源绑定核验活动的 Forge Session。
+
+对于排队中或执行中的 prepare/check，通过 `forge_workspace` 的 `wait` 操作使用原始操作 UUID。现有 Forge CLI 每次等待最多 90 秒。尚未确认的操作保留同一 UUID，可以再次调用 wait。
+
+对于失败的 prepare 或 check，通过 `forge_workspace` 的 `operation` 操作使用原始操作 UUID。诊断包含已接纳的失败任务的最后一次尝试，即使尚无日志记录。使用其任务 ID 和日志游标读取更早的日志。
 
 开发者的发布检查成功后，调用 `forge_workspace`，将 `action` 设为 `publication`，并传入原始 Forge `operation_id`。该工具读取当前任务中成功检查生成的镜像产物，并返回不可变镜像引用、源提交、产物标识和校验和，供 Workflow 报告使用。
 

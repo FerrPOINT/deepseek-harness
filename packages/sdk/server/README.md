@@ -92,6 +92,8 @@ The server acknowledges acceptance after the Session's native inbox event passes
 
 An admitted run's `project_workflow` tool uses explicit actions: `context` reads the current phase; `receipt` reads the original `operation_key`; `report` submits the exact phase version, operation key and a report object with five required sibling fields: `request`, `decisions`, `assumptions`, `unresolved`, and `artifacts`. The tool constructs and serializes the canonical PhaseReport for the configured Workflow CLI.
 
+When an accepted report advances an active Workflow, the native turn-stopping hook reads the exact current assignment and phase. It continues the same turn once per accepted version while the assignment is still actionable. Tracker's waiting reason, a changed assignment, and terminal or unresolved Workflow results stop continuation.
+
 For Forge tools, the Tracker source binding identifies the workspace and repository for the current assignment. The Forge workspace supplies the Tracker namespace ID used to create or read linked pull requests. Developer and DevOps operations verify the active Forge session against the assignment and its saved Tracker source.
 
 For a queued or running prepare/check, use `forge_workspace` with `action: "wait"` and the original operation UUID. The existing Forge CLI waits up to 90 seconds per call. An unconfirmed operation continues under the same UUID; call wait again.

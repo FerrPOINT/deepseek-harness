@@ -6,6 +6,8 @@ Build the DSH image here. In a managed PDLC Kubernetes installation, Fleet owns 
 
 ## Image
 
+For managed PDLC releases, use the reviewed commit on the shared `pdlc-runtime` branch, build one image for all DSH roles, and record its digest. Fleet and Base supply each role's existing configuration, credentials and authorized tools.
+
 From the DSH checkout with its locked release build dependencies installed,
 stage a new build context using the Node runtime pinned in the Dockerfile.
 Pass the recorded source revision as the image build argument. Supply the
