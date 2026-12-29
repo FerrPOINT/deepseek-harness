@@ -363,9 +363,9 @@ export function apply(ctx: Context) {
 
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
-    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the verified Forge instance and current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. The source record confirms the Forge instance, exact commit, base commit and merge base. Use profiles to read the selected published workspace profile and verified development_workspace_id. Parent verification can read confirmed child deployments; specify deployment_task_id from that context.',
+    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the verified Forge instance and current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. The source record confirms the Forge instance, exact commit, base commit and merge base. Use profiles to read the selected published workspace profile, verified development_workspace_id and admitted CI image refs (ci_images). A repository-owned source workspace has no provisioned application runtime; its candidate supplies CI recipes. Use environments to read the assigned CI configuration’s available deployment targets. Parent verification can read confirmed child deployments; specify deployment_task_id from that context.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['context', 'tree', 'blob', 'profiles'] },
+      action: { type: 'string', required: true, enum: ['context', 'tree', 'blob', 'profiles', 'environments'] },
       commit: { type: 'string', description: 'Exact current base commit or historical commit reachable from the bound base branch.' },
       deployment_task_id: { type: 'string', description: 'For parent verification, the child task UUID from the confirmed deployment context.' },
       path: { type: 'string', description: 'Relative repository path, required for blob and optional for tree.' },
@@ -423,15 +423,24 @@ export function apply(ctx: Context) {
         || typeof repo.public_name !== 'string' || !/^[\w][\w.-]*\/[\w][\w.-]*$/.test(repo.public_name)) {
         throw new Error('Forge repository differs from the Tracker source binding')
       }
-      if (args.action === 'profiles') {
+      if (args.action === 'profiles' || args.action === 'environments') {
         const workspaceCli = (options: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', ...options],
           { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
         const found = await readAssignedForgeWorkspace(binding, scope, workspaceCli)
         if ('failure' in found) return found.failure
         const selected = await readAssignedForgeProfile(found.card, found.repository, workspaceCli)
         if ('failure' in selected) return selected.failure
+        if (args.action === 'environments') {
+          const project = found.card.project_id
+          if (typeof project !== 'string' || !uuidPattern.test(project)) throw new Error('Forge returned no workspace project')
+          return workspaceCli(['environment', 'list', '--project', project])
+        }
+        const ciImages = found.details.ci_images
+        if (!Array.isArray(ciImages) || !ciImages.every(image => typeof image === 'string')) {
+          throw new Error('Forge returned no admitted CI image list')
+        }
         return { exit_code: 0, output: JSON.stringify({ ...selected.profile, development_workspace_id: found.card.id,
-          forge_instance_id: repo.forge_instance_id }) }
+          forge_instance_id: repo.forge_instance_id, ci_images: ciImages }) }
       }
       const head = await cli(['commits', '--repo', repo.public_name, '--branch', binding.base_ref.slice('refs/heads/'.length), '--limit', '1'])
       if (head.exit_code !== 0) return head
