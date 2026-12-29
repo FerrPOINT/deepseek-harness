@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { ToolActivationContext, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -12,6 +14,12 @@ import { executeForgeReview, reviewActions } from './forge-review.mjs'
 import { executeForgeWorkspace, forgeActions, readAssignedForgeProfile, readAssignedForgeWorkspace } from './forge-workspace.mjs'
 import type { FleetTaskScope } from './task-scope.mjs'
 import { fleetRunAdmission, fleetTaskScope } from './task-scope.mjs'
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'fleet-workflow-continuation': { kind: 'fleet-workflow-continuation'; assignmentId: string; version: number }
+  }
+}
 
 export const name = 'fleet-workflow-tools'
 export const inject = ['tools', 'subprocess']
@@ -67,6 +75,42 @@ function matchesAssignment(value: unknown, scope: FleetTaskScope, version: 'vers
   return isObject(value) && value.assignment_id === scope.tracker.assignment_id
     && value.execution_id === scope.tracker.execution_id && value.agent_id === scope.tracker.agent_id
     && value.machine_subject === scope.tracker.machine_subject && value[version] === scope.tracker.assignment_version
+}
+
+function workflowProgress(events: readonly SessionEvent[], turn: number, scope: FleetTaskScope) {
+  const reports = new Set<string>()
+  let last: Record<string, unknown> | undefined
+  let continued = 0
+  for (const event of events) {
+    if (event.type === 'user/message' && event.data.source.kind === 'fleet-workflow-continuation'
+      && event.data.source.assignmentId === scope.tracker.assignment_id) {
+      continued = Math.max(continued, event.data.source.version)
+    }
+    if (event.type === 'tool/call' && event.data.turn === turn && event.data.name === 'project_workflow') {
+      try {
+        const args = object(event.data.arguments)
+        if (args.action === 'report' || args.action === 'receipt') reports.add(event.data.callId)
+      } catch { /* Invalid arguments are not evidence of Workflow progress. */ }
+    }
+    if (event.type !== 'tool/result' || event.data.turn !== turn || !reports.has(event.data.message.toolCallId)) continue
+    last = undefined
+    if (event.data.message.isError) continue
+    const output = event.data.message.content.find(block => block.type === 'text')
+    if (output?.type !== 'text') continue
+    try {
+      const result = object(output.text)
+      const records = result.records
+      const receipt = Array.isArray(records) && records.length === 1 && isObject(records[0]) ? records[0].result : result
+      if (isObject(receipt)) last = receipt
+    } catch { /* A failed CLI call is not a valid accepted report. */ }
+  }
+  if (!last || last.interaction_protocol !== 'configured-cli-v1' || last.task !== scope.workflow
+    || last.business_task_ref !== scope.tracker.task_id || last.assignment_ref !== scope.tracker.assignment_id
+    || last.concrete_agent_ref !== scope.tracker.agent_id || last.verdict !== 'PASS'
+    || last.status !== 'active' || last.complete !== false || !positiveInteger(last.version)
+    || last.version <= continued || typeof last.next_phase_code !== 'string'
+    || last.next_phase_code === last.current_phase_code || last.phase_code !== last.next_phase_code) return undefined
+  return { version: last.version, phase: last.next_phase_code }
 }
 
 function currentContext(value: string, scope: FleetTaskScope) {
@@ -170,6 +214,32 @@ export function apply(ctx: Context) {
 
   const readContext = (scope: FleetTaskScope, signal: AbortSignal) =>
     execute([trackerProgram, 'sdlc', 'context', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
+
+  // Workflow owns the phase boundary. A completed model step does not complete an unfinished assignment.
+  ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
+    const scope = scopeFor(agent, FLEET_AGENT_ID)
+    if (!scope) return
+    const progress = workflowProgress(agent.session.ownEvents(), turn, scope)
+    if (!progress) return
+    const tracker = await readContext(scope, signal)
+    if (tracker.exit_code !== 0) return
+    const context = object(tracker.output)
+    if (!matchesAssignment(context.assignment, scope, 'version')
+      || typeof context.stage !== 'string' || context.stage === 'Draft'
+      || context.status !== 'InProgress' || context.waiting_reason != null) return
+    const workflow = await execute([workflowProgram, '--json', 'step', `--task=${scope.workflow}`], workflowEnv, undefined, signal)
+    if (workflow.exit_code !== 0) return
+    const current = object(workflow.output)
+    if (current.interaction_protocol !== 'configured-cli-v1' || current.task !== scope.workflow
+      || current.assignment_ref !== scope.tracker.assignment_id || current.business_task_ref !== scope.tracker.task_id
+      || current.concrete_agent_ref !== scope.tracker.agent_id || current.status !== 'active'
+      || current.complete !== false || current.version !== progress.version || current.phase_code !== progress.phase) return
+    signal.throwIfAborted()
+    agent.steer(createUserMessage({
+      source: { kind: 'fleet-workflow-continuation', assignmentId: scope.tracker.assignment_id, version: progress.version },
+      content: [{ type: 'text', text: 'Workflow accepted the previous phase and the assigned work remains active. Read and execute the current phase in this same run. If a valid blocker prevents further work, report it using the current Workflow and Tracker procedure.' }],
+    }))
+  })
 
   async function readActiveDeliverySource(scope: FleetTaskScope, context: Record<string, unknown>, signal: AbortSignal) {
     const response = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, signal)
