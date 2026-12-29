@@ -363,10 +363,11 @@ export function apply(ctx: Context) {
 
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
-    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the verified Forge instance and current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. The source record confirms the Forge instance, exact commit, base commit and merge base. Use profiles to read the selected published workspace profile, verified development_workspace_id and admitted CI image refs (ci_images). A repository-owned source workspace has no provisioned application runtime; its candidate supplies CI recipes. Use environments to read the assigned CI configuration’s available deployment targets. Parent verification can read confirmed child deployments; specify deployment_task_id from that context.',
+    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. For another authorized source of the same project, select source_revision from task_tracker read_decomposition.repository_sources. Read context for the selected verified Forge instance and current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. The source record confirms the Forge instance, exact commit, base commit and merge base. Use profiles to read the selected published workspace profile, verified development_workspace_id and admitted CI image refs (ci_images). A repository-owned source workspace has no provisioned application runtime; its candidate supplies CI recipes. Use environments to read the assigned CI configuration’s available deployment targets. Parent verification can read confirmed child deployments; specify deployment_task_id from that context.',
     parameters: {
       action: { type: 'string', required: true, enum: ['context', 'tree', 'blob', 'profiles', 'environments'] },
       commit: { type: 'string', description: 'Exact current base commit or historical commit reachable from the bound base branch.' },
+      source_revision: { type: 'integer', description: 'Optional current Tracker repository_sources revision for context/tree/blob in Analysis or Architecture. Use the same revision for the source read. Omit for the assigned source.' },
       deployment_task_id: { type: 'string', description: 'For parent verification, the child task UUID from the confirmed deployment context.' },
       path: { type: 'string', description: 'Relative repository path, required for blob and optional for tree.' },
       offset: { type: 'integer', description: 'Zero-based tree item offset.' },
@@ -381,6 +382,7 @@ export function apply(ctx: Context) {
       const cli = (arguments_: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', ...arguments_],
         { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
       if (current.stage === 'Verification' || current.stage === 'EpicVerification') {
+        if (args.source_revision !== undefined) throw new Error('Parent verification reads confirmed child deployments')
         const verification = current.deployment_verification
         if (scope.tracker.forge_session_id || current.status !== 'InProgress' || !isObject(verification)
           || !Array.isArray(verification.deployments) || !verification.deployments.length) {
@@ -404,6 +406,8 @@ export function apply(ctx: Context) {
       }
       requirePlanning(current)
       if (args.deployment_task_id !== undefined) throw new Error('Deployment task selection requires parent verification')
+      if (args.source_revision !== undefined && (!Number.isSafeInteger(args.source_revision) || args.source_revision < 1
+        || !['context', 'tree', 'blob'].includes(args.action))) throw new Error('Use a current source revision for context, tree or blob')
       const source = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, exec.signal)
       if (source.exit_code !== 0) return source
       const binding = object(source.output).binding
@@ -414,10 +418,36 @@ export function apply(ctx: Context) {
         || typeof binding.base_ref !== 'string' || !binding.base_ref.startsWith('refs/heads/')) {
         throw new Error('Tracker returned no verified repository for this assignment')
       }
-      const repository = await cli(['get', '--id', binding.repository_id])
+      let repositoryId = binding.repository_id
+      let baseRef = binding.base_ref
+      if (args.source_revision !== undefined && args.source_revision !== binding.source_revision) {
+        const plan = await execute([trackerProgram, 'decomposition', 'read', '--task', scope.tracker.task_id], trackerEnv, undefined, exec.signal)
+        if (plan.exit_code !== 0) return plan
+        const policies = object(plan.output).repository_sources
+        if (!Array.isArray(policies)) throw new Error('Tracker returned no current repository sources')
+        const matches = policies.filter(policy => isObject(policy) && policy.source_revision === args.source_revision)
+        const policy = matches[0]
+        if (matches.length !== 1 || !isObject(policy) || policy.project_id !== scope.tracker.project_id
+          || policy.tracker_instance_id !== scope.tracker.tracker_instance_id || !isObject(policy.source) || !isObject(policy.verification)) {
+          throw new Error('Select a current repository source from the assigned project')
+        }
+        const spec = policy.source
+        const verified = policy.verification
+        if (typeof spec.repository_id !== 'string' || !uuidPattern.test(spec.repository_id)
+          || spec.repository_id !== verified.repository_id || spec.forge_instance_id !== binding.forge_instance_id
+          || verified.forge_instance_id !== spec.forge_instance_id || typeof spec.base_ref !== 'string'
+          || !spec.base_ref.startsWith('refs/heads/') || spec.base_ref !== verified.base_ref || !isObject(verified.namespace)
+          || verified.namespace.namespace_id !== binding.namespace.namespace_id
+          || verified.namespace.registry_instance_id !== binding.namespace.registry_instance_id) {
+          throw new Error('Repository source differs from the verified project namespace or policy')
+        }
+        repositoryId = spec.repository_id
+        baseRef = spec.base_ref
+      }
+      const repository = await cli(['get', '--id', repositoryId])
       if (repository.exit_code !== 0) return repository
       const repo = object(repository.output)
-      if (repo.id !== binding.repository_id || repo.forge_instance_id !== binding.forge_instance_id || !isObject(repo.namespace)
+      if (repo.id !== repositoryId || repo.forge_instance_id !== binding.forge_instance_id || !isObject(repo.namespace)
         || repo.namespace.namespace_id !== binding.namespace.namespace_id
         || repo.namespace.registry_instance_id !== binding.namespace.registry_instance_id
         || typeof repo.public_name !== 'string' || !/^[\w][\w.-]*\/[\w][\w.-]*$/.test(repo.public_name)) {
@@ -442,13 +472,14 @@ export function apply(ctx: Context) {
         return { exit_code: 0, output: JSON.stringify({ ...selected.profile, development_workspace_id: found.card.id,
           forge_instance_id: repo.forge_instance_id, ci_images: ciImages }) }
       }
-      const head = await cli(['commits', '--repo', repo.public_name, '--branch', binding.base_ref.slice('refs/heads/'.length), '--limit', '1'])
+      const head = await cli(['commits', '--repo', repo.public_name, '--branch', baseRef.slice('refs/heads/'.length), '--limit', '1'])
       if (head.exit_code !== 0) return head
       const commits = object(head.output).items
       const commit = Array.isArray(commits) && commits[0]?.sha
       if (typeof commit !== 'string' || !/^[a-f0-9]{40}$/.test(commit)) throw new Error('Forge base branch has no readable commit')
       if (args.action === 'context') return { exit_code: 0, output: JSON.stringify({
-        repository_id: repo.id, forge_instance_id: repo.forge_instance_id, repository: repo.public_name, ref: binding.base_ref, commit,
+        repository_id: repo.id, forge_instance_id: repo.forge_instance_id, repository: repo.public_name, ref: baseRef, commit,
+        ...(args.source_revision === undefined ? {} : { source_revision: args.source_revision }),
       }) }
       const requestedCommit = args.commit
       if (typeof requestedCommit !== 'string' || !/^[a-f0-9]{40}$/.test(requestedCommit)) {
@@ -471,8 +502,8 @@ export function apply(ctx: Context) {
       const result = await cli(command)
       if (result.exit_code !== 0) return result
       return { exit_code: 0, output: JSON.stringify({ ...object(result.output), source: {
-        repository_id: repo.id, forge_instance_id: repo.forge_instance_id, ref: binding.base_ref, commit: requestedCommit, base_commit: commit,
-        merge_base: requestedCommit,
+        repository_id: repo.id, forge_instance_id: repo.forge_instance_id, ref: baseRef, commit: requestedCommit, base_commit: commit,
+        merge_base: requestedCommit, ...(args.source_revision === undefined ? {} : { source_revision: args.source_revision }),
       } }) }
     },
   }), { when: withoutCheckout })
@@ -1005,8 +1036,8 @@ export function apply(ctx: Context) {
       },
       expected_version: { type: 'integer', description: 'Required for action=report. Use the version returned by the current Workflow phase.' },
       operation_key: { type: 'string', description: 'Required for action=report and action=receipt. Use the original key when reading a receipt.' },
-      requirements_revision: { type: 'integer', description: 'Only for a report requiring owner confirmation.' },
-      requirements_sha256: { type: 'string', description: 'Only for a report requiring owner confirmation.' },
+      requirements_revision: { type: 'integer', description: 'Only for the final PM phase after exact owner confirmation. Omit on intermediate reports, including saving or reading requirements; put readback evidence in report.artifacts.' },
+      requirements_sha256: { type: 'string', description: 'Only for the final PM phase after exact owner confirmation; omit on intermediate reports.' },
     },
     output,
     timeoutMs: 120000,

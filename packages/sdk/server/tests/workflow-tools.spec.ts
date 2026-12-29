@@ -193,7 +193,7 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const sourceId = '77777777-6777-4777-8777-777777777777'
   const forgeInstanceId = '88888888-7777-4888-8888-888888888888'
   const source = { binding: { ...scope.tracker, root_task_id: scope.tracker.task_id,
-    repository_id: sourceId, forge_instance_id: forgeInstanceId, namespace, base_ref: 'refs/heads/main' } }
+    repository_id: sourceId, forge_instance_id: forgeInstanceId, namespace, base_ref: 'refs/heads/main', source_revision: 2 } }
   const sourceRepo = { id: sourceId, forge_instance_id: forgeInstanceId, namespace, public_name: 'fixture/repository' }
   const sourceCommit = 'a'.repeat(40)
   const response = (value: object) => ({ text: JSON.stringify(value), lossy: false })
@@ -291,6 +291,35 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source))
     .mockReturnValueOnce(response({ ...sourceRepo, forge_instance_id: sourceId }))
   await expect(forgeSource.execute({ action: 'context' }, run(true))).rejects.toThrow('differs from the Tracker source binding')
+
+  const auxiliaryId = '77777777-5777-4777-8777-777777777777'
+  const auxiliaryCommit = 'd'.repeat(40)
+  const auxiliary = { ...sourceRepo, id: auxiliaryId, public_name: 'fixture/frontend' }
+  const policySource = { repository_id: auxiliaryId, forge_instance_id: forgeInstanceId, base_ref: 'refs/heads/frontend' }
+  const auxiliaryPolicy = { source_revision: 1, project_id: scope.tracker.project_id,
+    tracker_instance_id: scope.tracker.tracker_instance_id, source: policySource, verification: { ...policySource, namespace } }
+  for (const action of ['context', 'blob']) {
+    text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source))
+      .mockReturnValueOnce(response({ repository_sources: [auxiliaryPolicy] })).mockReturnValueOnce(response(auxiliary))
+      .mockReturnValueOnce(response({ items: [{ sha: auxiliaryCommit }] }))
+    if (action === 'blob') text.mockReturnValueOnce(response({ content: 'frontend fixture' }))
+    const result = await forgeSource.execute(action === 'context' ? { action, source_revision: 1 }
+      : { action, source_revision: 1, commit: auxiliaryCommit, path: 'README.md' }, run(true))
+    expect(JSON.parse(result.output)).toEqual(action === 'context' ? { repository_id: auxiliaryId, forge_instance_id: forgeInstanceId,
+      repository: auxiliary.public_name, ref: policySource.base_ref, commit: auxiliaryCommit, source_revision: 1 }
+      : { content: 'frontend fixture', source: { repository_id: auxiliaryId, forge_instance_id: forgeInstanceId, ref: policySource.base_ref,
+        commit: auxiliaryCommit, base_commit: auxiliaryCommit, merge_base: auxiliaryCommit, source_revision: 1 } })
+  }
+  for (const repository_sources of [[], [auxiliaryPolicy, auxiliaryPolicy], [{ ...auxiliaryPolicy, project_id: sourceId }],
+    [{ ...auxiliaryPolicy, verification: { ...auxiliaryPolicy.verification, namespace: { ...namespace, namespace_id: sourceId } } }]]) {
+    text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source)).mockReturnValueOnce(response({ repository_sources }))
+    await expect(forgeSource.execute({ action: 'context', source_revision: 1 }, run(true))).rejects.toThrow(/assigned project|verified project namespace/)
+    expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+      argv: expect.arrayContaining(['decomposition', 'read', '--task', scope.tracker.task_id]),
+    }))
+  }
+  text.mockReturnValueOnce(response(planning))
+  await expect(forgeSource.execute({ action: 'environments', source_revision: 1 }, run(true))).rejects.toThrow('current source revision')
 
   const profileWorkspace = '77777777-7777-4777-8777-777777777777'
   const profileProject = '77777777-8777-4777-8777-777777777777'
