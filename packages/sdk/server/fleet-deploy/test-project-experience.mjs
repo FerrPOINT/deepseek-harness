@@ -18,14 +18,17 @@ delete process.env.WIKI_TOKEN
 
 const registrations = new Map()
 const calls = []
+const hooks = new Map()
+let cliResponse = () => `result ${token}`
 apply({
+  on: (name, handler) => hooks.set(name, handler),
   tools: { register: (tool, options) => registrations.set(tool.name, { tool, options }) },
   subprocess: {
     spawn(spec) {
       calls.push(spec)
       return {
         done: Promise.resolve({ exitCode: 0 }),
-        collected: { stdout: { readFrom: () => ({ text: `result ${token}`, lossy: false }) } },
+        collected: { stdout: { readFrom: () => ({ text: cliResponse(spec), lossy: false }) } },
       }
     },
   },
@@ -77,4 +80,34 @@ assert.deepEqual(calls[1].argv, calls[0].argv)
 delete process.env.PDLC_AGENTMEMORY_URL
 await assert.rejects(tool.execute({ action: 'project_experience', query }, execution))
 assert.equal(calls.length, 2)
-console.log('Native Tracker project experience: task scope, credential custody, validation and redaction passed')
+const continueTurn = hooks.get('agent/turn-stopping')
+assert.equal(typeof continueTurn, 'function')
+const originalEvents = execution.agent.session.ownEvents()
+const scope = originalEvents[0].data.inserted[0].source.fleetRun.taskScope
+const tracker = scope.tracker
+const steered = []
+const stopping = { ...execution, turn: 1, agent: { ...execution.agent, steer: message => steered.push(message) } }
+await continueTurn(stopping)
+assert.equal(steered.length, 0)
+assert.equal(calls.length, 2)
+const report = { interaction_protocol: 'configured-cli-v1', task: scope.workflow,
+  business_task_ref: taskId, assignment_ref: tracker.assignment_id, concrete_agent_ref: deploymentId,
+  verdict: 'PASS', status: 'active', complete: false, version: 2,
+  phase_code: 'SECOND', current_phase_code: 'FIRST', next_phase_code: 'SECOND' }
+const events = [...originalEvents,
+  { type: 'tool/call', data: { turn: 1, callId: 'report', name: 'project_workflow', arguments: '{"action":"report"}' } },
+  { type: 'tool/result', data: { turn: 1, message: { toolCallId: 'report', content: [{ type: 'text', text: JSON.stringify(report) }] } } },
+]
+stopping.agent.session = { ...execution.agent.session, ownEvents: () => events }
+cliResponse = spec => JSON.stringify(spec.argv[0].endsWith('task-tracker')
+  ? { stage: 'CustomImplementation', status: 'InProgress', waiting_reason: null, assignment: { ...tracker, version: 1 } }
+  : report)
+await continueTurn(stopping)
+assert.equal(steered.length, 1)
+assert.deepEqual(steered[0].source, { kind: 'fleet-workflow-continuation', assignmentId: tracker.assignment_id, version: 2 })
+assert.equal(calls.length, 4)
+events.push({ type: 'user/message', data: { source: steered[0].source } })
+await continueTurn(stopping)
+assert.equal(steered.length, 1)
+assert.equal(calls.length, 4)
+console.log('Native Tracker project experience and Workflow continuation: task scope, credential custody, validation and redaction passed')
