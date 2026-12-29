@@ -6,6 +6,8 @@ Build the DSH image here. In a managed PDLC Kubernetes installation, Fleet owns 
 
 ## Image
 
+For managed PDLC releases, use the reviewed commit on the shared `pdlc-runtime` branch, build one image for all DSH roles, and record its digest. Fleet and Base supply each role's existing configuration, credentials and authorized tools.
+
 From the DSH checkout with its locked release build dependencies installed,
 stage a new build context using the Node runtime pinned in the Dockerfile.
 Pass the recorded source revision as the image build argument. Supply the
@@ -78,6 +80,8 @@ The Compose health check authenticates to the private DSH endpoint with `fleet.t
 The Fleet endpoint becomes ready after the SDK worker initializes and confirms
 the durable run store. Both checks share one 60-second startup deadline.
 
+A PM discussion runs in a dedicated DSH runtime with its own `DSH_HOME`, working directory, and Bearer token. Set `discussion.baseURL` and `discussion.systemPrompt` in the Fleet descriptor and set `patches` to an empty list. The launcher uses `sdk-minimal` and advertises `discussion_profile` after verifying that the worker has registered zero tools. The discussion endpoint accepts conversational input and rejects Workflow assignments and research runs. The profile uses the approved model and supports signed AI Hub callbacks when configured.
+
 For a Workflow role, Fleet puts the selected variable names in `workflowEnvKeys`.
 DSH starts the worker with those installed values and publishes their
 `workflow_environment_sha256` proof in the authenticated capabilities response.
@@ -110,7 +114,9 @@ In the active Reviewer run, use `forge_review` to list the task's pull requests 
 
 In the active Tester run, start with `forge_review` and its `candidate` action. DSH follows the accepted Reviewer result to the original Developer result and checks Forge evidence against its pull requests and head SHAs. Read a pipeline from the candidate's check page and artifact metadata from a job in that pipeline. Tester has read-only access to Forge review evidence.
 
-In the active DevOps run, use `forge_delivery` to read the accepted results, the published Wiki plan, and the assigned Forge workspace. Before submission DSH checks the merged pull requests, original build publication, immutable commit, published delivery recipe, and active DevOps session. Use the original Forge operation UUID to read or reconcile the receipt. Read the target through `environments` and verify the served candidate there before reporting delivery.
+For Forge reads, both roles use the Tracker source binding for their current assignment. If its assignment or preceding result changes, DSH stops the Forge request.
+
+In the active DevOps run, use `forge_delivery` to read the accepted results, the published Wiki plan, and the assigned Forge workspace. Use `merge` to merge the accepted pull requests through Forge and verify that each merged tree matches its tested commit. Use `publication` to read those comparisons and the original build publication. Before submission DSH checks the immutable commit, published delivery recipe, and active DevOps session. Use the original Forge operation UUID to read or reconcile the receipt. Read the target through `environments` and verify the served candidate there before reporting delivery.
 
 The research generation includes Fleet's research policy and its SHA-256
 digest. It advertises background run support after confirming the installed
@@ -120,7 +126,8 @@ only that tool in the assigned run.
 
 For a signed AI Hub model, Fleet writes the approved callback origin into
 `hubCallbackOrigin` and selects the `fleet-hub` provider. Base mounts
-`/etc/dsh/hub-callback.json` with the credential for that generation.
+`hub-callback.json` next to the selected Fleet descriptor with that profile's
+callback credential.
 The worker publishes `signed_hub_callback` after registering the transport.
 Each request carries the native run ID and a stable request ID so Fleet can
 verify the accepted run and read the original result on retry. The pi-ai
