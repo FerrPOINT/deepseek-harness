@@ -377,6 +377,73 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
   await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('active Analysis or Architecture')
 
+  const deployedChild = {
+    task_id: '88888888-8888-4888-8888-888888888888',
+    operation_id: '99999999-9999-4999-8999-999999999999',
+    repository_name: 'fixture/backend', source_commit: 'e'.repeat(40),
+    stand_url: 'http://fixture-stand:8080',
+  }
+  const verification = { ...planning, stage: 'Verification', status: 'InProgress',
+    deployment_verification: { deployments: [deployedChild] } }
+  text.mockReturnValueOnce(response(verification))
+  await expect(forgeSource.execute({ action: 'context' }, run(true))).resolves.toEqual({
+    exit_code: 0, output: JSON.stringify({ deployments: [deployedChild] }),
+  })
+  const deliveredFile = { action: 'blob', deployment_task_id: deployedChild.task_id,
+    commit: deployedChild.source_commit, path: 'docs/contract.md' }
+  for (const stage of ['Verification', 'EpicVerification']) {
+    text.mockReturnValueOnce(response({ ...verification, stage })).mockReturnValueOnce(response({ content: 'contract' }))
+    await expect(forgeSource.execute(deliveredFile, run(true))).resolves.toEqual({ exit_code: 0,
+      output: JSON.stringify({ content: 'contract', source: { task_id: deployedChild.task_id,
+        operation_id: deployedChild.operation_id, repository: deployedChild.repository_name, commit: deployedChild.source_commit } }) })
+    expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+      argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', 'blob', '--repo', deployedChild.repository_name,
+        '--git-ref', deployedChild.source_commit, '--path', 'docs/contract.md'], env: { CICD_API_TOKEN: forgeToken },
+    }))
+  }
+  for (const args of [{ ...deliveredFile, commit: sourceCommit }, { ...deliveredFile, deployment_task_id: scope.tracker.task_id }]) {
+    text.mockReturnValueOnce(response(verification))
+    const callsBefore = spawn.mock.calls.length
+    await expect(forgeSource.execute(args, run(true))).rejects.toThrow('exact task and commit')
+    expect(spawn.mock.calls.length).toBe(callsBefore + 1)
+  }
+  text.mockReturnValueOnce(response({ ...verification, status: 'Ready' }))
+  await expect(forgeSource.execute(deliveredFile, run(true))).rejects.toThrow('active parent verification')
+  text.mockReturnValueOnce(response({ ...verification, deployment_verification: undefined }))
+  await expect(forgeSource.execute(deliveredFile, run(true))).rejects.toThrow('confirmed deployments')
+  text.mockReturnValueOnce(response(verification))
+  await expect(forgeSource.execute({ ...deliveredFile, path: '../secret' }, run(true))).rejects.toThrow('Invalid repository path')
+  text.mockReturnValueOnce(response(planning))
+  await expect(forgeSource.execute(deliveredFile, run(true))).rejects.toThrow('Deployment task selection requires parent verification')
+
+  const profileWorkspace = '77777777-7777-4777-8777-777777777777'
+  const profileProject = '77777777-8777-4777-8777-777777777777'
+  const profileTarget = '77777777-9777-4777-8777-777777777777'
+  const profileHash = 'b'.repeat(64)
+  const profileBinding = { binding: { ...source.binding, development_workspace_id: profileWorkspace } }
+  const profileCard = { id: profileWorkspace, repository_id: sourceId, tracker_project_id: scope.tracker.project_id,
+    tracker_instance_id: namespace.registry_instance_id, project_id: profileProject,
+    catalog_target_id: profileTarget, profile_hash: profileHash }
+  const chosenProfile = { id: profileTarget, profile_hash: profileHash, repository_id: sourceId, profile: { checks: ['build'] } }
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
+    .mockReturnValueOnce(response({ workspace: profileCard }))
+    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, id: sourceId }, chosenProfile] }))
+  await expect(forgeSource.execute({ action: 'profiles' }, run(true)))
+    .resolves.toEqual({ exit_code: 0, output: JSON.stringify(chosenProfile) })
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({
+    argv: ['/usr/local/bin/cicd-cli', '--output', 'json', 'dev-workspace', 'profiles', '--project', profileProject],
+    env: { CICD_API_TOKEN: forgeToken },
+  }))
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
+    .mockReturnValueOnce(response({ workspace: { ...profileCard, tracker_project_id: sourceId } }))
+  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('accepted Tracker source')
+  text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(profileBinding))
+    .mockReturnValueOnce(response({ workspace: profileCard }))
+    .mockReturnValueOnce(response({ items: [{ ...chosenProfile, profile_hash: 'c'.repeat(64) }] }))
+  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('profile changed')
+  text.mockReturnValueOnce(response({ ...planning, stage: 'Development' }))
+  await expect(forgeSource.execute({ action: 'profiles' }, run(true))).rejects.toThrow('active Analysis or Architecture')
+
   const wikiProject = tools.get('wiki_project')!.tool
   text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response({ spaces: [{ key: 'other', name: 'Other' }] }))
     .mockReturnValueOnce(response({ projects: [{ lifecycle: { project: { project_id: sourceId }, archived: false } }], has_more: false }))

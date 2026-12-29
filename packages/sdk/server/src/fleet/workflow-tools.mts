@@ -33,6 +33,12 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'fleet-workflow-continuation': { kind: 'fleet-workflow-continuation'; assignmentId: string; version: number }
+  }
+}
+
 export const name = 'fleet-workflow-tools'
 export const inject = ['tools', 'subprocess']
 
@@ -145,6 +151,17 @@ function requirePlanning(context: Record<string, unknown>) {
   if ((context.stage !== 'Analysis' && context.stage !== 'Architecture') || context.status !== 'InProgress') {
     throw new Error('Project source reads require the current active Analysis or Architecture assignment')
   }
+}
+
+function sourceFileArguments(args: { action: string; path?: string; offset?: number }, repository: string, commit: string) {
+  if (args.action !== 'tree' && args.action !== 'blob') throw new Error('Use tree or blob to read source files')
+  const path = args.path ?? ''
+  if ((args.action === 'blob' && !path) || (path && path.split('/').some(part => !part || part === '.' || part === '..'))
+    || path.length > 1024 || /[\\\p{Cc}]/u.test(path)) throw new Error('Invalid repository path')
+  const command = [args.action, '--repo', repository, '--git-ref', commit]
+  if (path) command.push('--path', path)
+  if (args.action === 'tree') command.push('--limit', '20', '--offset', String(args.offset ?? 0))
+  return command
 }
 
 async function withArtifactFile<T>(name: string, use: (file: string) => Promise<T>): Promise<T> {
@@ -346,10 +363,11 @@ export function apply(ctx: Context) {
 
   if (forgeToken) ctx.tools.register(defineTool({
     name: 'forge_source',
-    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the verified Forge instance and current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. The source record confirms the Forge instance, exact commit, base commit and merge base. Use profiles to read the selected published workspace profile and the verified development_workspace_id for this assignment.',
+    description: 'Read the repository and base branch bound to the current Analysis or Architecture assignment. Read context for the verified Forge instance and current base commit. Tree and blob accept that exact commit or a confirmed ancestor of that base branch, including a previously approved baseline. The source record confirms the Forge instance, exact commit, base commit and merge base. Use profiles to read the selected published workspace profile and verified development_workspace_id. Parent verification can read confirmed child deployments; specify deployment_task_id from that context.',
     parameters: {
       action: { type: 'string', required: true, enum: ['context', 'tree', 'blob', 'profiles'] },
       commit: { type: 'string', description: 'Exact current base commit or historical commit reachable from the bound base branch.' },
+      deployment_task_id: { type: 'string', description: 'For parent verification, the child task UUID from the confirmed deployment context.' },
       path: { type: 'string', description: 'Relative repository path, required for blob and optional for tree.' },
       offset: { type: 'integer', description: 'Zero-based tree item offset.' },
     },
@@ -359,7 +377,33 @@ export function apply(ctx: Context) {
       const scope = requireScope(exec)
       const context = await readContext(scope, exec.signal)
       if (context.exit_code !== 0) return context
-      requirePlanning(currentContext(context.output, scope))
+      const current = currentContext(context.output, scope)
+      const cli = (arguments_: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', ...arguments_],
+        { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
+      if (current.stage === 'Verification' || current.stage === 'EpicVerification') {
+        const verification = current.deployment_verification
+        if (scope.tracker.forge_session_id || current.status !== 'InProgress' || !isObject(verification)
+          || !Array.isArray(verification.deployments) || !verification.deployments.length) {
+          throw new Error('Source reads require an active parent verification with confirmed deployments')
+        }
+        if (args.action === 'context') return { exit_code: 0, output: JSON.stringify({ deployments: verification.deployments }) }
+        const selected = verification.deployments.filter(deployment => isObject(deployment) && deployment.task_id === args.deployment_task_id)
+        const deployment = selected[0]
+        if (selected.length !== 1 || !isObject(deployment) || typeof deployment.task_id !== 'string' || !uuidPattern.test(deployment.task_id)
+          || typeof deployment.operation_id !== 'string' || !uuidPattern.test(deployment.operation_id)
+          || typeof deployment.repository_name !== 'string' || !/^[\w][\w.-]*\/[\w][\w.-]*$/.test(deployment.repository_name)
+          || typeof deployment.source_commit !== 'string' || !/^[a-f0-9]{40}$/.test(deployment.source_commit) || args.commit !== deployment.source_commit) {
+          throw new Error('Use the exact task and commit from a confirmed child deployment')
+        }
+        const result = await cli(sourceFileArguments(args, deployment.repository_name, deployment.source_commit))
+        if (result.exit_code !== 0) return result
+        return { exit_code: 0, output: JSON.stringify({ ...object(result.output), source: {
+          task_id: deployment.task_id, operation_id: deployment.operation_id, repository: deployment.repository_name,
+          commit: deployment.source_commit,
+        } }) }
+      }
+      requirePlanning(current)
+      if (args.deployment_task_id !== undefined) throw new Error('Deployment task selection requires parent verification')
       const source = await execute([trackerProgram, 'sdlc', 'source', '--task', scope.tracker.task_id], trackerEnv, undefined, exec.signal)
       if (source.exit_code !== 0) return source
       const binding = object(source.output).binding
@@ -379,8 +423,6 @@ export function apply(ctx: Context) {
         if ('failure' in selected) return selected.failure
         return { exit_code: 0, output: JSON.stringify(selected.profile) }
       }
-      const cli = (arguments_: string[]) => execute(['/usr/local/bin/cicd-cli', '--output', 'json', 'repository', ...arguments_],
-        { CICD_API_TOKEN: forgeToken }, undefined, exec.signal)
       const repository = await cli(['get', '--id', binding.repository_id])
       if (repository.exit_code !== 0) return repository
       const repo = object(repository.output)
