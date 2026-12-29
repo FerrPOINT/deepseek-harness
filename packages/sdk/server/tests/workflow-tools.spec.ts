@@ -296,8 +296,8 @@ it('runs only an assigned CLI and keeps its service identity out of other comman
   const auxiliaryCommit = 'd'.repeat(40)
   const auxiliary = { ...sourceRepo, id: auxiliaryId, public_name: 'fixture/frontend' }
   const policySource = { repository_id: auxiliaryId, forge_instance_id: forgeInstanceId, base_ref: 'refs/heads/frontend' }
-  const auxiliaryPolicy = { source_revision: 1, project_id: scope.tracker.project_id, tracker_instance_id: scope.tracker.tracker_instance_id,
-    source: policySource, verification: { ...policySource, namespace } }
+  const auxiliaryPolicy = { source_revision: 1, project_id: scope.tracker.project_id,
+    tracker_instance_id: scope.tracker.tracker_instance_id, source: policySource, verification: { ...policySource, namespace } }
   for (const action of ['context', 'blob']) {
     text.mockReturnValueOnce(response(planning)).mockReturnValueOnce(response(source))
       .mockReturnValueOnce(response({ repository_sources: [auxiliaryPolicy] })).mockReturnValueOnce(response(auxiliary))
